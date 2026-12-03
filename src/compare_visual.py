@@ -92,6 +92,8 @@ def main():
     ap.add_argument("--data", default="data/dfc2019/track2")
     ap.add_argument("--out", default="outputs/visual")
     ap.add_argument("--min-std", type=float, default=2.0, help="desvio-padrão mínimo da altura real (m)")
+    ap.add_argument("--save-npz", action="store_true",
+                    help="salva as previsões (gt, a, b, ab, mask) em <out>/preds/, no formato do src.evaluate (para o visualizador)")
     ap.add_argument("--lang", default="pt", choices=["pt", "en"])
     args = ap.parse_args()
     T = TXT[args.lang]
@@ -150,6 +152,11 @@ def main():
         h_r = cal[0] * d_r + cal[1]
         h_s = cal[0] * d_s + cal[1]
         h_ab = combine(h_a, h_r, m_px)["AB_relevo_geo"]
+        if args.save_npz:
+            (out / "preds").mkdir(exist_ok=True)
+            np.savez_compressed(out / "preds" / f"{par}.npz",
+                                gt=np.where(av, agl, np.nan).astype(np.float16), a=h_a.astype(np.float16),
+                                b=h_r.astype(np.float16), ab=h_ab.astype(np.float16), mask=m)
 
         rgb = np.clip(left.numpy().transpose(1, 2, 0) * IMAGENET_STD + IMAGENET_MEAN, 0, 1)
         gt = np.where(av, agl, np.nan)

@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Terreno reconstruído por satélite</title>
 <style>body{margin:0;font:14px system-ui}img{max-width:100%}</style>
 </head>
 <body>
-<title>Terreno Reconstruído JAX 467</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap">
@@ -51,6 +51,7 @@ h1 { margin: 4px 0 0; font: 600 28px/1.05 var(--f-label); letter-spacing: 0.01em
   font: 500 14px/1.15 var(--f-body); padding: 8px 6px; cursor: pointer; text-align: center;
   display: flex; flex-direction: column; align-items: center; gap: 3px;
 }
+.seg.scenes { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
 .seg button small { font: 400 11px/1 var(--f-num); color: var(--muted); }
 .seg button[aria-pressed="true"] { background: var(--accent); color: #1a1205; }
 .seg button[aria-pressed="true"] small { color: #3d2a0c; }
@@ -84,17 +85,23 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 
 <aside class="panel" aria-label="Controles do visualizador">
   <header>
-    <div class="eyebrow">DFC2019 · US3D · Jacksonville, tile 467</div>
+    <div class="eyebrow" id="eyebrow">DFC2019 · US3D</div>
     <h1>Terreno reconstruído por satélite</h1>
     <p class="lede">Altura de cada ponto estimada a partir de fotos de satélite, comparada com o LiDAR. Arraste para girar, role para aproximar.</p>
   </header>
 
+  <div class="group" id="scene-group">
+    <div class="label">Cena</div>
+    <div class="seg scenes" role="group" aria-label="Cena" id="scenes"></div>
+  </div>
+
   <div class="group">
-    <div class="label">Fonte da altura</div>
+    <div class="label"><span>Fonte da altura</span><span>RMSE nesta cena</span></div>
     <div class="seg" role="group" aria-label="Fonte da altura">
       <button type="button" id="src-real" data-src="real" aria-pressed="false">LiDAR<small>verdade</small></button>
-      <button type="button" id="src-a" data-src="a" aria-pressed="false">1 imagem<small id="rmse-a">A</small></button>
-      <button type="button" id="src-b" data-src="b" aria-pressed="true">2 imagens<small id="rmse-b">B</small></button>
+      <button type="button" id="src-a" data-src="a" aria-pressed="false">1 foto<small id="rmse-a">A</small></button>
+      <button type="button" id="src-b" data-src="b" aria-pressed="false">2 fotos<small id="rmse-b">B</small></button>
+      <button type="button" id="src-ab" data-src="ab" aria-pressed="true">Fusão<small id="rmse-ab">A+B</small></button>
     </div>
   </div>
 
@@ -105,7 +112,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
       <button type="button" id="tex-h" data-tex="height" aria-pressed="false">Altura</button>
     </div>
     <div class="legend" id="legend" hidden>
-      <span>0 m</span><span class="bar" id="legend-bar"></span><span>30 m</span>
+      <span>0 m</span><span class="bar" id="legend-bar"></span><span id="legend-max">30 m</span>
     </div>
   </div>
 
@@ -129,6 +136,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 
   <div class="foot">
     <span id="meta"></span>
+    <span>RMSE: erro da altura nesta cena, nos pixels com LiDAR. 1 imagem: U-Net. 2 imagens: RAFT-Stereo. Fusão: A no chão, B no que é alto, só A quando a geometria do par é ruim (regra escolhida na validação).</span>
     <span>As fotos de satélite quase não mostram as paredes dos prédios; nas laterais, a textura aparece esticada.</span>
   </div>
 </aside>
@@ -145,8 +153,11 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
-const D = window.VIEWER_DATA;
-const N = D.mesh, SIZE = D.size_m, HALF = SIZE / 2;
+const RAW = window.VIEWER_DATA;
+const TILES = RAW.tiles || [RAW];          // data.js antigo (uma cena) continua funcionando
+let D = TILES[0];
+const N = D.mesh, SIZE = D.size_m, HALF = SIZE / 2;   // todas as cenas têm o mesmo tamanho (1024 px)
+const CITY = { JAX: "Jacksonville", OMA: "Omaha" };
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const fmt = (x, d = 1) => x.toLocaleString("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d });
 
@@ -158,7 +169,8 @@ function decode(b64) {
   for (let i = 0; i < dm.length; i++) out[i] = dm[i] / 10;
   return out;
 }
-const H = { real: decode(D.heights.real), a: decode(D.heights.a), b: decode(D.heights.b) };
+function decodeAll(t) { const o = {}; for (const k in t.heights) o[k] = decode(t.heights[k]); return o; }
+let H = decodeAll(D);
 
 // ---------- cena ----------
 const canvas = document.getElementById("scene");
@@ -187,10 +199,15 @@ const colors = new Float32Array(N * N * 3);
 geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
 
 const hideStatus = () => { document.getElementById("status").hidden = true; };
-const tex = new THREE.TextureLoader().load(D.texture, hideStatus, undefined, hideStatus);
+const loader = new THREE.TextureLoader();
+function loadTex(t, done) {
+  const x = loader.load(t.texture, done, undefined, done);
+  x.colorSpace = THREE.SRGBColorSpace;
+  x.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return x;
+}
+let tex = loadTex(D, hideStatus);
 setTimeout(hideStatus, 4000);
-tex.colorSpace = THREE.SRGBColorSpace;
-tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
 const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 1, metalness: 0 });
 const terrain = new THREE.Mesh(geo, mat);
 scene.add(terrain);
@@ -200,8 +217,8 @@ base.position.y = -2;
 scene.add(base);
 
 // ---------- estado ----------
-const state = { src: "b", tex: "sat", view: "3d", exag: 1.5, route: true };
-const shown = new Float32Array(H.b);    // alturas exibidas (m), animadas entre fontes
+const state = { src: H.ab ? "ab" : "b", tex: "sat", view: "3d", exag: 1.5, route: true, tile: 0 };
+const shown = new Float32Array(H[state.src]);    // alturas exibidas (m), animadas entre fontes
 
 // paleta da altura: verde-petróleo -> verde -> amarelo -> branco
 const STOPS = [[0, [0.10, 0.20, 0.24]], [0.25, [0.13, 0.45, 0.42]], [0.5, [0.45, 0.68, 0.33]], [0.75, [0.95, 0.80, 0.32]], [1, [0.98, 0.96, 0.90]]];
@@ -224,7 +241,7 @@ function applyHeights() {
   geo.computeVertexNormals();
   if (state.tex === "height") {
     for (let i = 0; i < N * N; i++) {
-      const c = ramp(shown[i] / 30);
+      const c = ramp(shown[i] / (D.vmax || 30));
       colors[i * 3] = c[0]; colors[i * 3 + 1] = c[1]; colors[i * 3 + 2] = c[2];
     }
     geo.attributes.color.needsUpdate = true;
@@ -338,12 +355,42 @@ exag.addEventListener("input", () => {
 });
 document.getElementById("route").addEventListener("change", e => { state.route = e.target.checked; drawRoute(); });
 
-const M = D.metrics || {};
-if (M.a_rmse) document.getElementById("rmse-a").textContent = `RMSE ${fmt(M.a_rmse, 2)} m`;
-if (M.b_rmse) document.getElementById("rmse-b").textContent = `RMSE ${fmt(M.b_rmse, 2)} m`;
-document.getElementById("meta").innerHTML =
-  `Par <span class="num">${D.pair.replace(/_$/, "")}</span> · área de <span class="num">${fmt(SIZE, 0)} × ${fmt(SIZE, 0)} m</span>` +
-  (M.m_por_px ? ` · <span class="num">${fmt(M.m_por_px, 2)} m</span> de altura por pixel de disparidade` : "");
+function updateInfo() {
+  const M = D.metrics || {};
+  for (const k of ["a", "b", "ab"]) {
+    const el = document.getElementById(`rmse-${k}`);
+    el.textContent = M[`${k}_rmse`] != null ? `${fmt(M[`${k}_rmse`], 2)} m` : { a: "A", b: "B", ab: "A+B" }[k];
+  }
+  document.getElementById("src-ab").hidden = !H.ab;
+  const city = CITY[D.pair.slice(0, 3)] || "";
+  document.getElementById("eyebrow").textContent = `DFC2019 · US3D · ${city}`;
+  document.getElementById("legend-max").textContent = `${fmt(D.vmax || 30, 0)} m`;
+  document.getElementById("meta").innerHTML =
+    `Par <span class="num">${D.pair.replace(/_$/, "")}</span> · área de <span class="num">${fmt(SIZE, 0)} × ${fmt(SIZE, 0)} m</span>` +
+    (M.m_por_px ? ` · <span class="num">${fmt(M.m_por_px, 2)} m</span> de altura por pixel de disparidade` : "");
+}
+
+// ---------- cenas ----------
+const scenesEl = document.getElementById("scenes");
+TILES.forEach((t, i) => {
+  const b = document.createElement("button");
+  b.type = "button"; b.dataset.tile = String(i); b.setAttribute("aria-pressed", String(i === 0));
+  b.innerHTML = `${t.label || t.pair.replace(/_$/, "")}<small>${t.pair.replace(/_$/, "")}</small>`;
+  b.addEventListener("click", () => setTile(i));
+  scenesEl.appendChild(b);
+});
+document.getElementById("scene-group").hidden = TILES.length < 2;
+function setTile(i) {
+  if (i === state.tile) return;
+  state.tile = i; press("tile", String(i));
+  D = TILES[i]; H = decodeAll(D);
+  if (!H[state.src]) { state.src = H.ab ? "ab" : "b"; press("src", state.src); }
+  const old = tex;
+  tex = loadTex(D, () => { if (state.tex === "sat") { mat.map = tex; mat.needsUpdate = true; } old.dispose(); });
+  updateInfo();
+  setSource(state.src);
+}
+updateInfo();
 
 // ---------- laço ----------
 function resize() {

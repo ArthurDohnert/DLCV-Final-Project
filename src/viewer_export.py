@@ -1,15 +1,17 @@
-"""Exporta um par avaliado para o visualizador 3D (viewer/index.html).
+"""Exporta pares avaliados para o visualizador 3D (viewer/index.html).
 
-Lê as previsões salvas por src/evaluate.py (.npz) e a imagem de satélite, reduz para uma
-malha de 256x256, calcula a rota do rover sobre cada reconstrução e grava viewer/data.js.
+Lê as previsões salvas (.npz com gt, a, b e, se houver, ab = fusão A+B) por src/evaluate.py ou
+src/compare_visual.py --save-npz, e a imagem de satélite; reduz para uma malha de 256x256,
+calcula a rota do rover sobre cada reconstrução e grava viewer/data.js com uma ou mais cenas.
 
-Uso:
-  .venv\\Scripts\\python -m src.viewer_export --pred outputs\\eval_lr3e4\\preds\\JAX_467_001_004_.npz
-Depois abra viewer\\index.html no navegador.
+Uso (PCAD):
+  python -m src.viewer_export --data $HOME/data/dfc2019/track2 \\
+      --pred outputs/visual/preds/JAX_260_006_011_.npz outputs/visual/preds/OMA172_027_019_.npz \\
+      --labels "Prédio de 60 m" "Bairro típico"
+Depois abra viewer/index.html no navegador (data.js na mesma pasta).
 """
 import argparse
 import base64
-import csv
 import heapq
 import io
 import json
@@ -104,28 +106,30 @@ def far_goal(h, cell, start):
     return int(ii[k]), int(jj[k])
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--pred", required=True, help=".npz salvo por src.evaluate")
-    ap.add_argument("--data", default="data/dfc2019/track2")
-    ap.add_argument("--out", default="viewer/data.js")
-    args = ap.parse_args()
+def rmse_on(pred, gt, m):
+    return float(np.sqrt(np.mean((pred[m].astype(np.float64) - gt[m]) ** 2)))
 
-    pred = Path(args.pred); pair = pred.stem
+
+def export_tile(pred_path, data_dir, label):
+    pred = Path(pred_path); pair = pred.stem
     z = np.load(pred)
-    gt = z["gt"].astype(np.float32)
-    gt = np.where(np.isfinite(gt), gt, np.nanmedian(gt))
+    gt_raw = z["gt"].astype(np.float32)
+    m = z["mask"].astype(bool) if "mask" in z.files else np.isfinite(gt_raw)
+    m &= np.isfinite(gt_raw)
+    gt = np.where(np.isfinite(gt_raw), gt_raw, np.nanmedian(gt_raw))
     surfaces = {"real": gt, "a": z["a"].astype(np.float32), "b": z["b"].astype(np.float32)}
+    if "ab" in z.files:
+        surfaces["ab"] = z["ab"].astype(np.float32)
 
-    metrics = {}
-    csv_path = pred.parent.parent / "por_par.csv"
-    if csv_path.exists():
-        for r in csv.DictReader(open(csv_path)):
-            if r["par"] == pair:
-                metrics = {"a_rmse": float(r["A_rmse"]), "b_rmse": float(r["B_rmse"]),
-                           "m_por_px": float(r["m_por_px"]), "b_epe": float(r["B_epe_px"])}
+    # métricas recalculadas nos mesmos pixels da avaliação (máscara salva junto)
+    metrics = {f"{k}_rmse": rmse_on(v, gt_raw, m) for k, v in surfaces.items() if k != "real"}
+    sel_path = pred.parent.parent / "selecionados.json"
+    if sel_path.exists():
+        for v in json.loads(sel_path.read_text()).values():
+            if v["par"] == pair:
+                metrics["m_por_px"] = v["m_por_px"]
 
-    rgb = tifffile.imread(Path(args.data) / f"{pair}LEFT_RGB.tif")[..., :3]
+    rgb = tifffile.imread(Path(data_dir) / f"{pair}LEFT_RGB.tif")[..., :3]
     buf = io.BytesIO(); Image.fromarray(rgb).save(buf, "JPEG", quality=82)
     size_m = gt.shape[0] * GSD
     cell = size_m / ROVER
@@ -139,19 +143,32 @@ def main():
         length = sum(cell * math.hypot(a - i, b - j) for (i, j), (a, b) in zip(path, path[1:]))
         routes[k] = {"path": path, "length_m": round(length, 1),
                      "blocked_steps_on_truth": check_on_truth(path, coarse["real"], cell) if path else None}
-        print(f"rota sobre {k}: {len(path)} pontos, {length:.0f} m, passos intransponíveis no terreno real: "
+        print(f"  rota sobre {k}: {len(path)} pontos, {length:.0f} m, passos intransponíveis no terreno real: "
               f"{routes[k]['blocked_steps_on_truth']}")
-
-    data = {
-        "pair": pair, "size_m": size_m, "mesh": MESH, "rover_grid": ROVER, "max_slope": MAX_SLOPE,
-        "metrics": metrics,
+    print(f"{pair} ({label}): " + ", ".join(f"{k} {v:.2f}" for k, v in metrics.items()))
+    return {
+        "pair": pair, "label": label, "size_m": size_m, "mesh": MESH, "rover_grid": ROVER, "max_slope": MAX_SLOPE,
+        "metrics": metrics, "vmax": float(max(20.0, 10 * math.ceil(np.nanpercentile(gt_raw, 99.5) / 10))),
         "heights": {k: b64_heights(block_mean(v, MESH)) for k, v in surfaces.items()},
         "texture": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(),
         "routes": routes,
     }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--pred", required=True, nargs="+", help=".npz salvos por src.evaluate ou src.compare_visual")
+    ap.add_argument("--labels", nargs="*", default=None, help="nome curto de cada cena, na mesma ordem")
+    ap.add_argument("--data", default="data/dfc2019/track2")
+    ap.add_argument("--out", default="viewer/data.js")
+    args = ap.parse_args()
+    labels = args.labels or [Path(p).stem.rstrip("_") for p in args.pred]
+    assert len(labels) == len(args.pred), "um --labels para cada --pred"
+    tiles = [export_tile(p, args.data, lb) for p, lb in zip(args.pred, labels)]
     out = Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("window.VIEWER_DATA = " + json.dumps(data, separators=(",", ":")) + ";\n")
-    print(f"{out} gravado ({out.stat().st_size / 1e6:.2f} MB)")
+    out.write_text("window.VIEWER_DATA = " + json.dumps({"tiles": tiles}, separators=(",", ":")) + ";\n",
+                   encoding="utf-8")
+    print(f"{out} gravado ({out.stat().st_size / 1e6:.2f} MB, {len(tiles)} cenas)")
 
 
 if __name__ == "__main__":
