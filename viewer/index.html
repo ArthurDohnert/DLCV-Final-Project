@@ -142,6 +142,7 @@ body.picking #scene { cursor: crosshair; }
 
   <div class="foot">
     <span id="meta"></span>
+    <span id="tile-note" hidden></span>
     <span>RMSE: erro da altura nesta cena, nos pixels com LiDAR. 1 imagem: U-Net. 2 imagens: RAFT-Stereo. Fusão: A no chão, B no que é alto, só A quando a geometria do par é ruim (regra escolhida na validação).</span>
     <span>As fotos de satélite quase não mostram as paredes dos prédios; nas laterais, a textura aparece esticada.</span>
   </div>
@@ -162,7 +163,8 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 const RAW = window.VIEWER_DATA;
 const TILES = RAW.tiles || [RAW];          // data.js antigo (uma cena) continua funcionando
 let D = TILES[0];
-const N = D.mesh, SIZE = D.size_m, HALF = SIZE / 2;   // todas as cenas têm o mesmo tamanho (1024 px)
+const N = D.mesh;                        // todas as cenas: malha 256 x 256
+let SIZE = D.size_m, HALF = SIZE / 2;    // lado da cena em metros (Terra ~307 m; Marte 1,2–1,5 km)
 const CITY = { JAX: "Jacksonville", OMA: "Omaha" };
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const fmt = (x, d = 1) => x.toLocaleString("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -198,11 +200,15 @@ const sun = new THREE.DirectionalLight(0xfff1dd, 1.6);
 sun.position.set(-SIZE, SIZE * 1.4, SIZE * 0.6);
 scene.add(sun);
 
-const geo = new THREE.PlaneGeometry(SIZE, SIZE, N - 1, N - 1);
-geo.rotateX(-Math.PI / 2);
-const pos = geo.attributes.position;
-const colors = new Float32Array(N * N * 3);
-geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+let geo, pos, colors;
+function makeGeo() {
+  geo = new THREE.PlaneGeometry(SIZE, SIZE, N - 1, N - 1);
+  geo.rotateX(-Math.PI / 2);
+  pos = geo.attributes.position;
+  colors = new Float32Array(N * N * 3);
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+}
+makeGeo();
 
 const hideStatus = () => { document.getElementById("status").hidden = true; };
 const loader = new THREE.TextureLoader();
@@ -218,7 +224,15 @@ const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 1, metalness: 
 const terrain = new THREE.Mesh(geo, mat);
 scene.add(terrain);
 
-const base = new THREE.Mesh(new THREE.BoxGeometry(SIZE, 3, SIZE), new THREE.MeshStandardMaterial({ color: 0x1b2427, roughness: 1 }));
+const base = new THREE.Mesh(new THREE.BoxGeometry(1, 3, 1), new THREE.MeshStandardMaterial({ color: 0x1b2427, roughness: 1 }));
+function fitScale() {                     // tudo o que depende do tamanho da cena
+  base.scale.set(SIZE, 1, SIZE);
+  scene.fog.near = SIZE * 1.6; scene.fog.far = SIZE * 4;
+  camera.far = SIZE * 10; camera.updateProjectionMatrix();
+  controls.minDistance = SIZE * 0.15; controls.maxDistance = SIZE * 3;
+  sun.position.set(-SIZE, SIZE * 1.4, SIZE * 0.6);
+}
+fitScale();
 base.position.y = -2;
 scene.add(base);
 
@@ -275,17 +289,19 @@ function heightAt(x, z) {
 }
 function toWorld([i, j]) {
   const g = D.rover_grid, x = (j + 0.5) / g * SIZE - HALF, z = (i + 0.5) / g * SIZE - HALF;
-  return new THREE.Vector3(x, heightAt(x, z) * state.exag + 1.6, z);
+  return new THREE.Vector3(x, heightAt(x, z) * state.exag + 1.6 * K(), z);
 }
+const K = () => SIZE / 307;              // espessura das linhas e marcadores acompanha a escala
 function tube(path, color, radius, opacity = 1) {
+  radius *= K();
   const pts = path.map(toWorld);
   const curve = new THREE.CatmullRomCurve3(pts, false, "centripetal");
   const m = new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity });
   return new THREE.Mesh(new THREE.TubeGeometry(curve, Math.max(64, pts.length * 3), radius, 6, false), m);
 }
 function marker(p, color) {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.2, 10, 20), new THREE.MeshBasicMaterial({ color }));
-  m.position.copy(p).add(new THREE.Vector3(0, 4, 0));
+  const k = K(), m = new THREE.Mesh(new THREE.CylinderGeometry(2.2 * k, 2.2 * k, 10 * k, 20), new THREE.MeshBasicMaterial({ color }));
+  m.position.copy(p).add(new THREE.Vector3(0, 4 * k, 0));
   return m;
 }
 // Mesmo planejador do src/viewer_export.py: Dijkstra em 8 vizinhos na grade do rover;
@@ -303,7 +319,9 @@ function grid(src) {                         // superfície da fonte reduzida pa
   gridCache.set(key, out);
   return out;
 }
-function planOn(h, start, goal) {
+// soft = true (pontos escolhidos): degraus íngremes são permitidos com custo muito alto, então
+// sempre existe uma rota e ela só passa do limite quando não há alternativa (ex.: subir uma pedra).
+function planOn(h, start, goal, soft = true) {
   const g = D.rover_grid, cell = SIZE / g, maxs = D.max_slope;
   const dist = new Float64Array(g * g).fill(Infinity), prev = new Int32Array(g * g).fill(-1);
   const s0 = start[0] * g + start[1], s1 = goal[0] * g + goal[1];
@@ -327,8 +345,8 @@ function planOn(h, start, goal) {
       const a = i + di, b = j + dj;
       if (a < 0 || b < 0 || a >= g || b >= g) continue;
       const v = a * g + b, run = cell * Math.hypot(di, dj), slope = Math.abs(h[v] - h[u]) / run;
-      if (slope > maxs) continue;
-      const nd = d + run * (1 + 6 * slope);
+      if (slope > maxs && !soft) continue;
+      const nd = d + run * (1 + 6 * slope) + (slope > maxs ? run * 400 * (slope / maxs) : 0);
       if (nd < dist[v]) { dist[v] = nd; prev[v] = u; push([nd, v]); }
     }
   }
@@ -336,27 +354,15 @@ function planOn(h, start, goal) {
   const path = [];
   for (let u = s1; u !== -1; u = u === s0 ? -1 : prev[u]) path.push([(u / g) | 0, u % g]);
   path.reverse();
-  let len = 0, bad = 0;
+  let len = 0, bad = 0, steepHere = 0;
   const t = grid("real");
   for (let k = 1; k < path.length; k++) {
     const [i0, j0] = path[k - 1], [i1, j1] = path[k], run = cell * Math.hypot(i1 - i0, j1 - j0);
     len += run;
     if (Math.abs(t[i1 * g + j1] - t[i0 * g + j0]) / run > maxs) bad++;
+    if (Math.abs(h[i1 * g + j1] - h[i0 * g + j0]) / run > maxs) steepHere++;
   }
-  return { path, length_m: len, blocked_steps_on_truth: bad };
-}
-// clique em cima de prédio ou árvore: o rover anda no chão, então o ponto desce para a
-// célula de chão (LiDAR < 1 m) mais próxima
-function toGround([i, j]) {
-  const g = D.rover_grid, t = grid("real");
-  if (t[i * g + j] < 1.5) return [[i, j], false];
-  for (let r = 1; r < g; r++)
-    for (let di = -r; di <= r; di++) for (let dj = -r; dj <= r; dj++) {
-      if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue;
-      const a = i + di, b = j + dj;
-      if (a >= 0 && b >= 0 && a < g && b < g && t[a * g + b] < 1) return [[a, b], true];
-    }
-  return [[i, j], false];
+  return { path, length_m: len, blocked_steps_on_truth: bad, steep_here: steepHere };
 }
 // pontos escolhidos pelo usuário (null = rota automática gravada no data.js)
 const pick = { on: false, start: null, goal: null, cache: {} };
@@ -386,19 +392,24 @@ function updateRouteNote() {
   if (!state.route) { el.textContent = "Rota oculta."; return; }
   if (pick.on && !pick.start) { el.classList.add("pick"); el.textContent = "Clique no terreno para marcar a partida do rover."; return; }
   if (pick.on && !pick.goal) { el.classList.add("pick"); el.textContent = "Agora clique no destino."; return; }
-  const movedNote = pick.goal && pick.moved ? " Ponto clicado sobre prédio ou árvore: movido para o chão mais próximo." : "";
   const R = currentRoutes(), r = R.mine, ref = R.real;
-  if (pick.goal && !ref.path.length) {
-    el.classList.add("warn");
-    el.innerHTML = state.src === "real" || !r.path.length
-      ? "Não existe caminho entre esses pontos nem no terreno real (destino em cima de um prédio ou cercado por degraus). Clique de novo para escolher outros pontos."
-      : `Rota planejada aqui (âmbar): <span class="num">${fmt(r.length_m, 0)} m</span>. Mas no terreno real não há caminho entre esses pontos: esta reconstrução inventa uma passagem.`;
+  if (pick.goal) {
+    const lim = `${fmt(D.max_slope * 100, 0)}%`, again = " Clique de novo para outra rota.";
+    const steep = n => n ? `<span class="num">${n}</span> ${n > 1 ? "trechos passam" : "trecho passa"} de ${lim} de inclinação` : `nenhum trecho passa de ${lim} de inclinação`;
+    el.classList.add(r.blocked_steps_on_truth ? "warn" : "ok");
+    if (state.src === "real") {
+      el.innerHTML = `Melhor rota sobre o terreno ${H.a ? "real (LiDAR)" : "(DTM)"}: <span class="num">${fmt(r.length_m, 0)} m</span>; ${steep(r.blocked_steps_on_truth)}` +
+        (r.blocked_steps_on_truth ? " — não há caminho mais suave até esse ponto; o rover teria de escalar ali." : ".") + again;
+    } else {
+      el.innerHTML = `Rota planejada sobre esta reconstrução (âmbar): <span class="num">${fmt(r.length_m, 0)} m</span>; nela, ${steep(r.steep_here)}. ` +
+        `No terreno real, ${steep(r.blocked_steps_on_truth)}. Linha branca: melhor rota real (<span class="num">${fmt(ref.length_m, 0)} m</span>).` + again;
+    }
     return;
   }
   if (state.src === "real") {
     el.classList.add("ok");
-    el.innerHTML = `Rota de referência sobre o LiDAR: <span class="num">${fmt(ref.length_m, 0)} m</span>, sem degraus acima de ${fmt(D.max_slope * 100, 0)}% de inclinação.` +
-      movedNote + (pick.goal ? " Clique de novo para escolher outros pontos." : "");
+    el.innerHTML = `Rota de referência sobre o ${H.a ? "LiDAR" : "DTM HiRISE"}: <span class="num">${fmt(ref.length_m, 0)} m</span>, sem degraus acima de ${fmt(D.max_slope * 100, 0)}% de inclinação.` +
+      (pick.goal ? " Clique de novo para escolher outros pontos." : "");
   } else if (!r.path.length) {
     el.classList.add("warn");
     el.innerHTML = `Sobre esta reconstrução o planejador não acha caminho: ela fecha as passagens que existem no terreno real. Linha branca: rota real.`;
@@ -407,7 +418,7 @@ function updateRouteNote() {
     el.classList.add(bad ? "warn" : "ok");
     el.innerHTML = `Rota planejada aqui (âmbar): <span class="num">${fmt(r.length_m, 0)} m</span>. ` +
       (bad ? `No terreno real, <span class="num">${bad}</span> trechos dela seriam íngremes demais para o rover.` : `Nenhum trecho seria intransponível no terreno real.`) +
-      ` Linha branca: rota real.` + movedNote + (pick.goal ? " Clique de novo para escolher outros pontos." : "");
+      ` Linha branca: rota real.` + (pick.goal ? " Clique de novo para escolher outros pontos." : "");
   }
 }
 
@@ -471,9 +482,8 @@ canvas.addEventListener("pointerup", e => {
   if (!hit) return;
   const g = D.rover_grid, clamp = v => Math.max(0, Math.min(g - 1, v));
   const cellIJ = [clamp(Math.floor((hit.point.z + HALF) / SIZE * g)), clamp(Math.floor((hit.point.x + HALF) / SIZE * g))];
-  const [ij, moved] = toGround(cellIJ);
-  if (!pick.start || pick.goal) { pick.start = ij; pick.goal = null; pick.moved = moved; }
-  else { pick.goal = ij; pick.moved = pick.moved || moved; }
+  if (!pick.start || pick.goal) { pick.start = cellIJ; pick.goal = null; }
+  else pick.goal = cellIJ;
   drawRoute();
 });
 
@@ -483,9 +493,12 @@ function updateInfo() {
     const el = document.getElementById(`rmse-${k}`);
     el.textContent = M[`${k}_rmse`] != null ? `${fmt(M[`${k}_rmse`], 2)} m` : { a: "A", b: "B", ab: "A+B" }[k];
   }
-  document.getElementById("src-ab").hidden = !H.ab;
+  for (const k of ["a", "b", "ab"]) document.getElementById(`src-${k}`).hidden = !H[k];
+  document.getElementById("src-real").innerHTML = H.a ? "LiDAR<small>verdade</small>" : "DTM<small>HiRISE</small>";
   const city = CITY[D.pair.slice(0, 3)] || "";
-  document.getElementById("eyebrow").textContent = `DFC2019 · US3D · ${city}`;
+  document.getElementById("eyebrow").textContent = D.eyebrow || `DFC2019 · US3D · ${city}`;
+  document.getElementById("tile-note").textContent = D.note || "";
+  document.getElementById("tile-note").hidden = !D.note;
   document.getElementById("legend-max").textContent = `${fmt(D.vmax || 30, 0)} m`;
   document.getElementById("meta").innerHTML =
     `Par <span class="num">${D.pair.replace(/_$/, "")}</span> · área de <span class="num">${fmt(SIZE, 0)} × ${fmt(SIZE, 0)} m</span>` +
@@ -505,9 +518,16 @@ document.getElementById("scene-group").hidden = TILES.length < 2;
 function setTile(i) {
   if (i === state.tile) return;
   state.tile = i; press("tile", String(i));
+  const vinhaDeMarte = !H.a;
   D = TILES[i]; H = decodeAll(D);
   pick.start = pick.goal = null; pick.cache = {};
-  if (!H[state.src]) { state.src = H.ab ? "ab" : "b"; press("src", state.src); }
+  if (!H[state.src] || (vinhaDeMarte && H.ab)) { state.src = H.ab ? "ab" : H.b ? "b" : "real"; press("src", state.src); }
+  if (D.size_m !== SIZE) {               // outra escala (ex.: Marte): refaz a malha sem animação
+    SIZE = D.size_m; HALF = SIZE / 2;
+    const old = geo; makeGeo(); terrain.geometry = geo; old.dispose();
+    fitScale(); shown.set(H[state.src]); morph = null;
+    setView(state.view);
+  }
   const old = tex;
   tex = loadTex(D, () => { if (state.tex === "sat") { mat.map = tex; mat.needsUpdate = true; } old.dispose(); });
   updateInfo();
