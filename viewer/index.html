@@ -63,6 +63,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .route-note { font-size: 13.5px; color: var(--ink); padding: 10px 12px; border-radius: 8px; background: #0a1012; border-left: 3px solid var(--muted); }
 .route-note.ok { border-left-color: var(--good); }
 .route-note.warn { border-left-color: var(--bad); }
+.route-note.pick { border-left-color: var(--accent); }
+body.picking #scene { cursor: crosshair; }
 .legend { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; font: 11px var(--f-num); color: var(--muted); }
 .legend .bar { height: 8px; border-radius: 4px; }
 .foot { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -131,6 +133,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 
   <div class="group">
     <label class="toggle" for="route"><input type="checkbox" id="route" checked> Rota do rover</label>
+    <div class="seg" role="group" aria-label="Pontos da rota">
+      <button type="button" id="rt-auto" data-rt="auto" aria-pressed="true">Automática</button>
+      <button type="button" id="rt-pick" data-rt="pick" aria-pressed="false">Escolher no mapa</button>
+    </div>
     <div class="route-note" id="route-note"></div>
   </div>
 
@@ -239,6 +245,7 @@ function applyHeights() {
   for (let i = 0; i < N * N; i++) pos.setY(i, shown[i] * state.exag);
   pos.needsUpdate = true;
   geo.computeVertexNormals();
+  geo.computeBoundingSphere();   // o raycast dos cliques usa a esfera envolvente
   if (state.tex === "height") {
     for (let i = 0; i < N * N; i++) {
       const c = ramp(shown[i] / (D.vmax || 30));
@@ -281,26 +288,117 @@ function marker(p, color) {
   m.position.copy(p).add(new THREE.Vector3(0, 4, 0));
   return m;
 }
+// Mesmo planejador do src/viewer_export.py: Dijkstra em 8 vizinhos na grade do rover;
+// degrau mais íngreme que max_slope é intransponível; custo = distância * (1 + 6 * inclinação).
+const gridCache = new Map();
+function grid(src) {                         // superfície da fonte reduzida para a grade do rover
+  const key = state.tile + ":" + src;
+  if (gridCache.has(key)) return gridCache.get(key);
+  const g = D.rover_grid, k = N / g, h = H[src], out = new Float32Array(g * g);
+  for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+    let sum = 0;
+    for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) sum += h[(i * k + a) * N + j * k + b];
+    out[i * g + j] = sum / (k * k);
+  }
+  gridCache.set(key, out);
+  return out;
+}
+function planOn(h, start, goal) {
+  const g = D.rover_grid, cell = SIZE / g, maxs = D.max_slope;
+  const dist = new Float64Array(g * g).fill(Infinity), prev = new Int32Array(g * g).fill(-1);
+  const s0 = start[0] * g + start[1], s1 = goal[0] * g + goal[1];
+  const heap = [[0, s0]]; dist[s0] = 0;
+  const push = x => { heap.push(x); let i = heap.length - 1;
+    while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+  const pop = () => { const top = heap[0], last = heap.pop();
+    if (heap.length) { heap[0] = last; let i = 0;
+      for (;;) { const l = 2 * i + 1, r = l + 1; let m = i;
+        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+        if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } }
+    return top; };
+  while (heap.length) {
+    const [d, u] = pop();
+    if (u === s1) break;
+    if (d > dist[u]) continue;
+    const i = (u / g) | 0, j = u % g;
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      if (!di && !dj) continue;
+      const a = i + di, b = j + dj;
+      if (a < 0 || b < 0 || a >= g || b >= g) continue;
+      const v = a * g + b, run = cell * Math.hypot(di, dj), slope = Math.abs(h[v] - h[u]) / run;
+      if (slope > maxs) continue;
+      const nd = d + run * (1 + 6 * slope);
+      if (nd < dist[v]) { dist[v] = nd; prev[v] = u; push([nd, v]); }
+    }
+  }
+  if (s0 !== s1 && prev[s1] < 0) return { path: [], length_m: 0, blocked_steps_on_truth: null };
+  const path = [];
+  for (let u = s1; u !== -1; u = u === s0 ? -1 : prev[u]) path.push([(u / g) | 0, u % g]);
+  path.reverse();
+  let len = 0, bad = 0;
+  const t = grid("real");
+  for (let k = 1; k < path.length; k++) {
+    const [i0, j0] = path[k - 1], [i1, j1] = path[k], run = cell * Math.hypot(i1 - i0, j1 - j0);
+    len += run;
+    if (Math.abs(t[i1 * g + j1] - t[i0 * g + j0]) / run > maxs) bad++;
+  }
+  return { path, length_m: len, blocked_steps_on_truth: bad };
+}
+// clique em cima de prédio ou árvore: o rover anda no chão, então o ponto desce para a
+// célula de chão (LiDAR < 1 m) mais próxima
+function toGround([i, j]) {
+  const g = D.rover_grid, t = grid("real");
+  if (t[i * g + j] < 1.5) return [[i, j], false];
+  for (let r = 1; r < g; r++)
+    for (let di = -r; di <= r; di++) for (let dj = -r; dj <= r; dj++) {
+      if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue;
+      const a = i + di, b = j + dj;
+      if (a >= 0 && b >= 0 && a < g && b < g && t[a * g + b] < 1) return [[a, b], true];
+    }
+  return [[i, j], false];
+}
+// pontos escolhidos pelo usuário (null = rota automática gravada no data.js)
+const pick = { on: false, start: null, goal: null, cache: {} };
+function currentRoutes() {
+  if (!pick.start || !pick.goal) return { real: D.routes.real, mine: D.routes[state.src] };
+  const key = `${state.tile}:${pick.start}:${pick.goal}`;
+  if (pick.cache.key !== key) pick.cache = { key };
+  for (const s of ["real", state.src]) if (!pick.cache[s]) pick.cache[s] = planOn(grid(s), pick.start, pick.goal);
+  return { real: pick.cache.real, mine: pick.cache[state.src] };
+}
 function drawRoute() {
   routeGroup.children.forEach(o => { o.geometry.dispose(); o.material.dispose(); });
   routeGroup.clear();
   updateRouteNote();
   if (!state.route) return;
-  const ref = D.routes.real.path, mine = D.routes[state.src].path;
+  if (pick.on && pick.start && !pick.goal) { routeGroup.add(marker(toWorld(pick.start), 0x7dd3a8)); return; }
+  const R = currentRoutes(), ref = R.real.path, mine = R.mine.path;
   if (state.src !== "real" && ref.length) routeGroup.add(tube(ref, 0xffffff, 0.6, 0.55));
-  if (mine.length) routeGroup.add(tube(mine, 0xffb547, 1.3));
-  if (ref.length) {
-    routeGroup.add(marker(toWorld(ref[0]), 0x7dd3a8));
-    routeGroup.add(marker(toWorld(ref.at(-1)), 0xff7a6b));
-  }
+  if (mine.length > 1) routeGroup.add(tube(mine, 0xffb547, 1.3));
+  const a = pick.goal ? pick.start : ref[0], b = pick.goal ? pick.goal : ref.at(-1);
+  if (a) routeGroup.add(marker(toWorld(a), 0x7dd3a8));
+  if (b) routeGroup.add(marker(toWorld(b), 0xff7a6b));
 }
 function updateRouteNote() {
-  const el = document.getElementById("route-note"), r = D.routes[state.src], ref = D.routes.real;
+  const el = document.getElementById("route-note");
   el.className = "route-note";
   if (!state.route) { el.textContent = "Rota oculta."; return; }
+  if (pick.on && !pick.start) { el.classList.add("pick"); el.textContent = "Clique no terreno para marcar a partida do rover."; return; }
+  if (pick.on && !pick.goal) { el.classList.add("pick"); el.textContent = "Agora clique no destino."; return; }
+  const movedNote = pick.goal && pick.moved ? " Ponto clicado sobre prédio ou árvore: movido para o chão mais próximo." : "";
+  const R = currentRoutes(), r = R.mine, ref = R.real;
+  if (pick.goal && !ref.path.length) {
+    el.classList.add("warn");
+    el.innerHTML = state.src === "real" || !r.path.length
+      ? "Não existe caminho entre esses pontos nem no terreno real (destino em cima de um prédio ou cercado por degraus). Clique de novo para escolher outros pontos."
+      : `Rota planejada aqui (âmbar): <span class="num">${fmt(r.length_m, 0)} m</span>. Mas no terreno real não há caminho entre esses pontos: esta reconstrução inventa uma passagem.`;
+    return;
+  }
   if (state.src === "real") {
     el.classList.add("ok");
-    el.innerHTML = `Rota de referência sobre o LiDAR: <span class="num">${fmt(ref.length_m, 0)} m</span>, sem degraus acima de ${fmt(D.max_slope * 100, 0)}% de inclinação.`;
+    el.innerHTML = `Rota de referência sobre o LiDAR: <span class="num">${fmt(ref.length_m, 0)} m</span>, sem degraus acima de ${fmt(D.max_slope * 100, 0)}% de inclinação.` +
+      movedNote + (pick.goal ? " Clique de novo para escolher outros pontos." : "");
   } else if (!r.path.length) {
     el.classList.add("warn");
     el.innerHTML = `Sobre esta reconstrução o planejador não acha caminho: ela fecha as passagens que existem no terreno real. Linha branca: rota real.`;
@@ -309,7 +407,7 @@ function updateRouteNote() {
     el.classList.add(bad ? "warn" : "ok");
     el.innerHTML = `Rota planejada aqui (âmbar): <span class="num">${fmt(r.length_m, 0)} m</span>. ` +
       (bad ? `No terreno real, <span class="num">${bad}</span> trechos dela seriam íngremes demais para o rover.` : `Nenhum trecho seria intransponível no terreno real.`) +
-      ` Linha branca: rota real.`;
+      ` Linha branca: rota real.` + movedNote + (pick.goal ? " Clique de novo para escolher outros pontos." : "");
   }
 }
 
@@ -354,6 +452,30 @@ exag.addEventListener("input", () => {
   applyHeights();
 });
 document.getElementById("route").addEventListener("change", e => { state.route = e.target.checked; drawRoute(); });
+document.querySelectorAll("[data-rt]").forEach(b => b.addEventListener("click", () => {
+  press("rt", b.dataset.rt);
+  pick.on = b.dataset.rt === "pick"; pick.start = pick.goal = null; pick.cache = {};
+  document.body.classList.toggle("picking", pick.on);
+  if (pick.on && !state.route) { state.route = true; document.getElementById("route").checked = true; }
+  drawRoute();
+}));
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+let down = null;
+canvas.addEventListener("pointerdown", e => { down = [e.clientX, e.clientY]; });
+canvas.addEventListener("pointerup", e => {
+  if (!pick.on || !down || e.button !== 0 || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;  // arrasto = girar
+  const r = canvas.getBoundingClientRect();
+  ndc.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObject(terrain)[0];
+  if (!hit) return;
+  const g = D.rover_grid, clamp = v => Math.max(0, Math.min(g - 1, v));
+  const cellIJ = [clamp(Math.floor((hit.point.z + HALF) / SIZE * g)), clamp(Math.floor((hit.point.x + HALF) / SIZE * g))];
+  const [ij, moved] = toGround(cellIJ);
+  if (!pick.start || pick.goal) { pick.start = ij; pick.goal = null; pick.moved = moved; }
+  else { pick.goal = ij; pick.moved = pick.moved || moved; }
+  drawRoute();
+});
 
 function updateInfo() {
   const M = D.metrics || {};
@@ -384,6 +506,7 @@ function setTile(i) {
   if (i === state.tile) return;
   state.tile = i; press("tile", String(i));
   D = TILES[i]; H = decodeAll(D);
+  pick.start = pick.goal = null; pick.cache = {};
   if (!H[state.src]) { state.src = H.ab ? "ab" : "b"; press("src", state.src); }
   const old = tex;
   tex = loadTex(D, () => { if (state.tex === "sat") { mat.map = tex; mat.needsUpdate = true; } old.dispose(); });
