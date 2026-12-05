@@ -89,7 +89,7 @@ body.picking #scene { cursor: crosshair; }
   <header>
     <div class="eyebrow" id="eyebrow">DFC2019 · US3D</div>
     <h1>Terreno reconstruído por satélite</h1>
-    <p class="lede">Altura de cada ponto estimada a partir de fotos de satélite, comparada com o LiDAR. Arraste para girar, role para aproximar.</p>
+    <p class="lede" id="lede">Altura de cada ponto estimada a partir de fotos de satélite, comparada com o LiDAR. Arraste para girar, role para aproximar.</p>
   </header>
 
   <div class="group" id="scene-group">
@@ -499,6 +499,9 @@ function updateInfo() {
   document.getElementById("eyebrow").textContent = D.eyebrow || `DFC2019 · US3D · ${city}`;
   document.getElementById("tile-note").textContent = D.note || "";
   document.getElementById("tile-note").hidden = !D.note;
+  document.getElementById("lede").textContent = H.a
+    ? "Altura de cada ponto estimada a partir de fotos de satélite, comparada com o LiDAR. Arraste para girar, role para aproximar."
+    : "Terreno real da cratera Jezero, medido por estéreo a partir de órbita. Escolha dois pontos e veja a rota do rover. Arraste para girar.";
   document.getElementById("legend-max").textContent = `${fmt(D.vmax || 30, 0)} m`;
   document.getElementById("meta").innerHTML =
     `Par <span class="num">${D.pair.replace(/_$/, "")}</span> · área de <span class="num">${fmt(SIZE, 0)} × ${fmt(SIZE, 0)} m</span>` +

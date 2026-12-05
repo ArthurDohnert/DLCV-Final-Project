@@ -1,0 +1,231 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{mathptmx}
+\renewcommand{\ttdefault}{pcr}
+\usepackage[margin=0.75in,columnsep=0.25in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{subcaption}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\hA}{h_{\mathrm{A}}}
+\newcommand{\hB}{h_{\mathrm{B}}}
+\renewcommand{\dbltopfraction}{0.95}
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\dblfloatpagefraction}{0.8}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{10pt plus 2pt minus 2pt}
+
+\title{\vspace{-1.2em}\textbf{One Image or Two? Single-View Height Regression, Learned Stereo,\\ and Their Fusion for 3D Terrain Reconstruction from Satellite Images}}
+\author{Arthur Dohnert\\
+{\small Institute of Informatics, Universidade Federal do Rio Grande do Sul (UFRGS), Porto Alegre, Brazil}\\
+{\small INF01081/CMP620 -- Deep Learning for Visual Computing, 2026/2}}
+\date{\vspace{-2em}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We compare two ways of recovering the height of every pixel of a satellite scene: regressing it from a single image (Path~A, a U-Net with an ImageNet-pretrained ResNet-34 encoder) and measuring it from a rectified stereo pair (Path~B: classical Semi-Global Matching, PSMNet, and a fine-tuned RAFT-Stereo). All methods are evaluated on the same full $1024\times1024$ images and the same pixels of the US3D/DFC2019 stereo track, with test tiles never seen in training or model selection. On 525 held-out pairs, the single-image U-Net reaches 1.01\,m mean absolute error (MAE) and 2.67\,m RMSE; fine-tuned RAFT-Stereo reaches 1.25\,m MAE but a lower 2.30\,m RMSE, while SGM stays at 15.09\,m RMSE. A fusion rule fixed on the validation set (A on the ground, B on tall structures, A alone for weak stereo geometry) lowers MAE to 0.91\,m and RMSE to 2.22\,m. The error analysis shows that roughly half of the squared error of stereo comes not from matching but from converting disparity to height above ground: with perfect disparity, the per-pair conversion still leaves 1.60\,m RMSE, mostly due to sloped and hilly terrain. Finally, the reconstructions drive an interactive 3D viewer with rover path planning, which we also run on the HiRISE terrain model of Jezero crater on Mars.
+\end{abstract}
+
+\section{Introduction}
+Three-dimensional maps of the surface, the kind shown by ``3D'' modes of virtual globes, are built from overlapping aerial or satellite images. When only one image of a place is available, height has to be inferred from appearance: shadows, building footprints, vegetation texture. When two images taken from different angles are available, height can be \emph{measured} from the parallax (disparity) between them. The first problem is ill-posed in scale~\cite{mou2018im2height}; the second is well-posed but fragile when the two images differ in date, season and illumination, as is common for incidental satellite pairs~\cite{bosch2019semantic}.
+
+This project asks, on one benchmark and under one protocol, how far each approach goes, what each gets wrong, and whether combining them helps. Our contributions are:
+\begin{itemize}\setlength\itemsep{0pt}
+\item A same-pixel comparison of single-view height regression (U-Net~\cite{ronneberger2015unet,he2016resnet}) against classical (SGM~\cite{hirschmuller2008sgm}) and learned stereo (PSMNet~\cite{chang2018psmnet}, RAFT-Stereo~\cite{lipson2021raftstereo}) on US3D~\cite{bosch2019semantic,lesaux2019dfc}, including a fairness control for the per-pair height calibration of stereo.
+\item A simple fusion rule chosen on validation and reported once on test, with an analysis by stereo geometry.
+\item An error decomposition showing that the disparity-to-height conversion, not the network, accounts for about half of the stereo error, and that the cause is terrain shape.
+\item An interactive viewer with rover path planning on the reconstructions, and a demonstration on Mars HiRISE data~\cite{mcewen2007hirise,fergason2020trn}.
+\end{itemize}
+
+\section{Related Work}
+\textbf{Single-view height.} Estimating a height map from one overhead image is the remote-sensing analogue of monocular depth estimation. IM2HEIGHT~\cite{mou2018im2height} regressed heights with a residual convolutional--deconvolutional network and skip connections; encoder--decoder networks of the U-Net family~\cite{ronneberger2015unet} with pretrained encoders~\cite{he2016resnet,deng2009imagenet} became the standard baseline, including in the single-view track of the 2019 Data Fusion Contest~\cite{lesaux2019dfc}. Later work models the off-nadir geometry of the images explicitly~\cite{christie2020geocentric}.
+
+\textbf{Stereo matching.} SGM~\cite{hirschmuller2008sgm} aggregates matching costs along several 1D paths and remains the workhorse of satellite pipelines~\cite{facciolo2017multidate}. Learned stereo started by learning the matching cost~\cite{zbontar2016mccnn} and moved to end-to-end networks with 3D cost volumes~\cite{kendall2017gcnet}; PSMNet~\cite{chang2018psmnet} adds spatial pyramid pooling and stacked 3D hourglasses. RAFT-Stereo~\cite{lipson2021raftstereo} adapts the iterative optical-flow network RAFT~\cite{teed2020raft}: it builds an all-pairs correlation volume restricted to the epipolar line and refines the disparity with multi-level recurrent units, using only 2D convolutions.
+
+\textbf{Satellite stereo benchmarks.} US3D~\cite{bosch2019semantic} provides WorldView-3 images of Jacksonville (JAX) and Omaha (OMA) with airborne-LiDAR ground truth; its epipolar-rectified pairs form Track~2 of DFC2019~\cite{lesaux2019dfc}. Pairs are often months apart, so seasonal change is part of the problem.
+
+\section{Data and Evaluation Protocol}
+\label{sec:data}
+\textbf{Data.} We use the 4{,}292 rectified Track~2 pairs ($1024\times1024$ pixels, about 0.3\,m per pixel). Each pair has a left and right RGB image, the left-view height above ground (AGL) and the left-view disparity, both from LiDAR, with no-data marked. About 22\% of the disparity pixels are no-data; 99.9\% of valid disparities lie in $[-41,35]$ pixels and about half are negative, because the order of the two views is not fixed.
+
+\textbf{Splits.} Pairs that image the same ground tile are strongly correlated, so we split \emph{by tile}: 68 tiles (3{,}110 pairs) for training, 16 tiles (657 pairs) for validation and 16 tiles (525 pairs) for test. All model and rule selection uses validation; each test number below was computed in a single final run.
+
+\textbf{From disparity to height.} Stereo predicts disparity, not height, and the Track~2 files do not include the camera models needed for triangulation. We therefore convert disparity with a per-pair line $h=a\,d+b$ fitted on the ground-truth disparity and AGL of that pair. The slope $m=|a|$ (meters of height per disparity pixel) summarizes the stereo geometry: a small angle between the views gives a large $m$ and imprecise stereo. We group pairs into good ($m<1$), medium ($1\le m<2$) and poor ($m\ge2$) geometry. Because this calibration uses two ground-truth parameters per pair, we also report ``A + per-pair fit'', the single-view prediction passed through its own per-pair line, which gives Path~A at least the same advantage.
+
+\textbf{Metrics.} All methods are scored on the same full images and the same pixels: valid AGL, valid disparity, and disparity inside the $[-64,64)$ search range. We report height MAE, RMSE and the fraction of pixels with error below 1\,m; for stereo we also report the end-point error (EPE) and D1, the fraction of pixels with disparity error above 3\,px. A trivial baseline predicts the mean training height everywhere.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=6mm, inner sep=2pt},
+  data/.style={box, fill=gray!10}, net/.style={box, fill=orange!18}, res/.style={box, fill=green!12, minimum width=6mm},
+  ar/.style={-{Stealth[length=1.6mm]}, thick}]
+\node[data] (L) at (0,0.55) {left image};
+\node[data] (R) at (0,-0.55) {right image};
+\node[net]  (U) at (1.75,0.55) {U-Net\\ResNet-34};
+\node[net]  (S) at (1.75,-0.55) {RAFT-Stereo\\(PSMNet, SGM)};
+\node[box]  (C) at (3.55,-0.55) {$h=a\,d+b$};
+\node[res]  (HA) at (4.75,0.55) {$\hA$};
+\node[res]  (HB) at (4.75,-0.55) {$\hB$};
+\node[net]  (F) at (5.85,0) {fusion\\rule};
+\node[res]  (H) at (7.0,0) {height\\map};
+\draw[ar] (L) -- (U); \draw[ar] (U) -- (HA);
+\draw[ar] (L.south east) -- (S.north west); \draw[ar] (R) -- (S);
+\draw[ar] (S) -- node[above]{$d$} (C); \draw[ar] (C) -- (HB);
+\draw[ar] (HA) -- (F); \draw[ar] (HB) -- (F); \draw[ar] (F) -- (H);
+\end{tikzpicture}
+\caption{Path A regresses height from the left image; Path B estimates disparity $d$ from the pair and converts it to height; a fixed rule fuses both.}
+\label{fig:pipeline}
+\end{figure}
+
+\section{Methods}
+\textbf{Path A: single-image regression.} A U-Net~\cite{ronneberger2015unet} with a ResNet-34 encoder~\cite{he2016resnet} pretrained on ImageNet~\cite{deng2009imagenet} (implementation of~\cite{smp}) regresses AGL directly. It is trained with an L1 loss masked to valid pixels, on random $512\times512$ crops with flips and $90^\circ$ rotations applied jointly to image and height, using AdamW~\cite{loshchilov2019adamw} (learning rate $3\cdot10^{-4}$, weight decay $10^{-4}$) with cosine decay, batch 8, for 40 epochs, keeping the checkpoint with the best validation error.
+
+\textbf{Path B: stereo.} \emph{SGM.} OpenCV's semi-global block matching with the parameters of the official DFC2019 baseline (block 5, three-way mode), restricted to $[-64,64)$. The official baseline post-processes with a weighted-least-squares filter that is not in our environment; instead, unmatched pixels are filled with the nearest valid value on the same row followed by a $5\times5$ median, so that the output is dense. \emph{PSMNet.} The basic PSMNet~\cite{chang2018psmnet} with 128 disparity candidates starting at $-64$, so that negative disparities are representable; we removed batch normalization from the pyramid-pooling branches, which fails with batch-size-one statistics. It is trained from scratch with a smooth-L1 loss, Adam (learning rate $3\cdot10^{-4}$, cosine decay), batch 4 and $256\times512$ crops. Since horizontal flips would break the epipolar geometry, only vertical flips are used. Full images are predicted in overlapping horizontal strips. \emph{RAFT-Stereo.} We start from the authors' SceneFlow~\cite{mayer2016sceneflow} weights. Its all-pairs correlation along the row handles negative disparities without changes. We fine-tune for up to 20 epochs with the sequence L1 loss of RAFT ($\gamma=0.9$, 16 iterations), AdamW (learning rate $10^{-4}$, weight decay $10^{-5}$), a one-cycle schedule~\cite{smith2019superconvergence}, gradient clipping at 1.0, frozen batch normalization, mixed precision and $256\times512$ crops (batch 4, then 2 after a restart). We keep epoch 17, the best by validation EPE, and use 32 iterations at inference on the full image.
+
+\textbf{Fusion.} The rules were fixed before looking at any test result. \emph{Mean:} $(\hA+\hB)/2$. \emph{Relief:} $w=\mathrm{clip}\big((\max(\hA,\hB)-1)/2,\,0,\,1\big)$ and $h=(1-w)\,\hA+w\,\hB$: on the ground (both below 1\,m) A is trusted, on anything above 3\,m B is trusted. \emph{Relief + geometry:} the same, but A alone when the pair has poor geometry ($m\ge2$\,m/px). The last rule had the lowest validation MAE (0.89\,m) with an RMSE within 0.01\,m of the best (2.23 vs.\ 2.22\,m), and was selected as the final method.
+
+\begin{figure*}[tp]
+\centering
+\begin{subfigure}{0.86\textwidth}\includegraphics[width=\linewidth,trim=0 0 0 40,clip]{figs/ganho_JAX_260_006_011.png}\caption{Fusion helps most (JAX\_260, 0.92\,m/px): a 60\,m tower.}\end{subfigure}\\[2pt]
+\begin{subfigure}{0.86\textwidth}\includegraphics[width=\linewidth,trim=0 0 0 40,clip]{figs/perda_OMA276_023_025.png}\caption{Fusion hurts most (OMA\_276, 0.18\,m/px): hilly terrain.}\end{subfigure}
+\caption{Test pairs selected by fixed rules. Top: left image, LiDAR height and the predictions of A, SGM, RAFT-Stereo and the fusion (shared color scale; per-pair RMSE/MAE above). Middle: right image, evaluated pixels and absolute errors (0--5\,m). Bottom: height profile along the dashed row.}
+\label{fig:qual}
+\end{figure*}
+
+\section{Experiments}
+Training ran on NVIDIA RTX 4090 GPUs of the PCAD cluster at UFRGS with PyTorch~\cite{paszke2019pytorch}.
+
+\textbf{Validation findings.} RAFT-Stereo used \emph{without} fine-tuning fails on US3D (EPE 64.0\,px, D1 49.8\%), which we attribute to the absence of negative disparities and of satellite imagery in SceneFlow; after fine-tuning it reaches 1.16\,px EPE and 6.2\% D1, slightly better than PSMNet trained from scratch (1.23\,px, 6.9\%). SGM resolves only 67.7\% of the pixels before filling and reaches 5.24\,px EPE.
+
+\begin{table}[t]
+\centering\small
+\caption{Test results (525 pairs, 16 unseen tiles, same pixels for all methods). Fusion rules use RAFT-Stereo as Path B. EPE in pixels, D1 in \%.}
+\label{tab:main}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Method & MAE & RMSE & $<$1\,m & EPE & D1 \\
+ & (m) & (m) & (\%) & (px) & (\%) \\
+\midrule
+Mean height baseline & 3.46 & 4.34 & 4.8 & -- & -- \\
+A: U-Net (1 image) & 1.01 & 2.67 & \textbf{78.1} & -- & -- \\
+A + per-pair fit & 1.06 & 2.39 & 78.0 & -- & -- \\
+\midrule
+B: SGM & 4.99 & 15.09 & 46.5 & 5.62 & 25.2 \\
+B: PSMNet & 1.38 & 2.44 & 57.9 & 1.32 & 7.6 \\
+B: RAFT-Stereo (ft.) & 1.25 & 2.30 & 62.8 & \textbf{1.17} & \textbf{6.3} \\
+\midrule
+A+B: mean & 1.06 & 2.18 & 72.7 & -- & -- \\
+A+B: relief & 0.94 & \textbf{2.17} & 74.8 & -- & -- \\
+A+B: relief + geom.\ (final) & \textbf{0.91} & 2.22 & 76.2 & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Main results.} Table~\ref{tab:main} gives the test numbers; they agree with validation to within 0.1\,m, which suggests that model selection did not overfit. Three facts stand out. (i) A single image gets most of the scene right: the U-Net has the highest fraction of pixels within 1\,m, because ground and flat roofs dominate. (ii) Learned stereo is better where errors are large: RAFT-Stereo has a higher MAE than the U-Net but a lower RMSE (2.30 vs.\ 2.67\,m), and it beats even the U-Net that received a per-pair fit (2.39\,m). (iii) Deep learning is what makes stereo usable: RAFT-Stereo's disparity error is 4.8 times lower than SGM's, and fusing A with SGM \emph{hurts} (relief + geometry: 8.39\,m RMSE), while fusing A with RAFT-Stereo lowers MAE by 10\% and RMSE by 17\% relative to A alone. The relief rule without the geometry switch has a slightly lower test RMSE (2.17\,m), but we report the rule chosen on validation.
+
+\begin{table}[t]
+\centering\small
+\caption{Test MAE / RMSE (m) by stereo geometry ($m$ = meters per disparity pixel).}
+\label{tab:geom}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & good, $m{<}1$ & medium & poor, $m{\ge}2$ \\
+ & (368 pairs) & (108) & (49) \\
+\midrule
+A: U-Net & 0.84 / 2.36 & 1.24 / 3.02 & \textbf{1.72} / 3.78 \\
+B: SGM & 3.00 / 7.70 & 7.43 / 17.68 & 14.50 / 35.92 \\
+B: PSMNet & 1.05 / 2.01 & 1.88 / 2.84 & 2.82 / 3.93 \\
+B: RAFT-Stereo & 0.98 / 1.95 & 1.64 / 2.65 & 2.44 / \textbf{3.54} \\
+A+B final & \textbf{0.71} / \textbf{1.82} & \textbf{1.22} / \textbf{2.49} & \textbf{1.72} / 3.78 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Effect of geometry.} Table~\ref{tab:geom} splits the test set by $m$. With good geometry, which covers 70\% of the pairs, the fusion reduces the U-Net's RMSE by 23\% (2.36 to 1.82\,m). The geometry switch protects the fusion from SGM-like failures on poor pairs, but it is too conservative with RAFT-Stereo, whose RMSE on poor pairs is already below A's (3.54 vs.\ 3.78\,m); a continuous weight on $m$ would be a natural refinement.
+
+\textbf{Qualitative results.} Pairs for Fig.~\ref{fig:qual} were selected by fixed rules on the per-pair test results, restricted to scenes with relief (ground-truth height standard deviation $\ge2$\,m): a typical pair, the pair where fusion helps most, the pair where it hurts most, and a typical poor-geometry pair. The pair where fusion helps most (Fig.~\ref{fig:qual}a) shows the scale ambiguity of a single view: the U-Net recognizes a 60\,m tower but predicts about 22\,m, while RAFT-Stereo and the fusion reach about 58\,m. The same scene shows a stereo failure: over the river, which has no texture and reflects light, stereo produces an 8--10\,m plateau that is not penalized by the metrics (water has no LiDAR return) but is visible in 3D. Typical neighborhoods of small houses are handled better by the U-Net alone (RMSE 1.14 vs.\ 1.31\,m for the fusion), since their disparity is only a few pixels.
+
+\begin{figure*}[tp]
+\centering
+\begin{subfigure}{0.325\textwidth}\includegraphics[width=\linewidth]{figs/viewer_a.jpg}\caption{Path A: the tower on the right is flattened.}\end{subfigure}\hfill
+\begin{subfigure}{0.325\textwidth}\includegraphics[width=\linewidth]{figs/viewer_ab.jpg}\caption{A+B fusion of the same scene.}\end{subfigure}\hfill
+\begin{subfigure}{0.325\textwidth}\includegraphics[width=\linewidth]{figs/viewer_mars.jpg}\caption{Rover route up the Jezero delta front (HiRISE).}\end{subfigure}
+\caption{Interactive viewer (vertical exaggeration $1.5\times$). Orange: route planned on the displayed surface; white: route on the reference surface.}
+\label{fig:viewer}
+\end{figure*}
+
+\section{Error Analysis: Where Does Stereo Lose?}
+The pair where fusion hurts most (Fig.~\ref{fig:qual}b) looked like a RAFT-Stereo failure: the prediction is a smooth ramp that ignores the trees. But its disparity error, 3.17\,px at $m=0.18$\,m/px, explains only about 0.6\,m of height error, while the observed MAE is 3.59\,m. In the two other pairs we inspected, the disparity error converted to meters matched the height MAE (1.5 vs.\ 1.76\,m and 1.0 vs.\ 1.01\,m). This points at the conversion, not the matching.
+
+\begin{table}[t]
+\centering\small
+\caption{Conversion floor: RMSE (m) of converting the \emph{ground-truth} disparity to height on the test set, i.e., the error left by a perfect stereo matcher.}
+\label{tab:floor}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Conversion & all & good & medium & poor \\
+\midrule
+line $a\,d+b$ (used above) & 1.60 & 1.43 & 1.73 & 2.36 \\
+line + plane in $(x,y)$ & 1.21 & 1.11 & 1.20 & \textbf{1.79} \\
+line after free-form terrain & \textbf{1.04} & \textbf{0.74} & \textbf{1.14} & 2.13 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Conversion floor.} Disparity measures the height of the \emph{surface} (terrain plus objects), whereas the target is height \emph{above the ground}. A single line per pair cannot separate the two when the ground is not flat. Table~\ref{tab:floor} applies the conversion to the ground-truth disparity. Even with perfect disparity, the line leaves 1.60\,m RMSE, compared with 2.30\,m for RAFT-Stereo: about half of the squared error of stereo ($1.60^2/2.30^2\approx0.48$) is not the network's fault. Adding a plane removes part of it (a tile in Jacksonville with a 10.5\,m slope drops from 4.69 to 3.11\,m). Subtracting a free-form terrain surface, the median ground disparity in $32\times32$ blocks, interpolated, halves the floor to 1.04\,m and explains the Omaha outlier: seven of the eight worst pairs come from one hilly tile (OMA\_276), whose floor falls from about 3.9 to about 1.5\,m with the free-form terrain but not with a plane. The free-form surface is worse on poor-geometry pairs because the ground-truth disparities are integers, which quantizes the ground in steps of $m\ge2$\,m.
+
+\textbf{A post-hoc correction.} The finding suggests a fusion in which A tells \emph{where} the ground is and B measures height \emph{relative} to it: we mark pixels with $\hA<1$\,m as ground, fit the terrain surface to the \emph{predicted} disparity on them, subtract it, and convert as before. Because this idea came from inspecting test results, it is reported separately from the main results. On test, the corrected stereo reaches 1.09\,m MAE and 75.3\% of pixels within 1\,m (vs.\ 62.8\%), and the corrected fusion reaches 0.85\,m MAE and 80.3\% within 1\,m, the first variant to surpass the U-Net on that criterion (78.1\%); validation shows the same pattern (80.0\% vs.\ 76.8\%). However, RMSE does not improve (2.37\,m on test, 2.23\,m on validation): where the U-Net labels a large roof as ground, the terrain surface rises and the roof height is lost. A more robust terrain model is left for future work.
+
+\section{Application: 3D Viewer and Rover Paths}
+The reconstructions feed a browser viewer built with three.js. Each scene is a $256\times256$ height mesh draped with the satellite image; the user switches between LiDAR, A, B and the fusion, and the mesh morphs between them (Fig.~\ref{fig:viewer}). A rover planner runs Dijkstra's algorithm~\cite{dijkstra1959} on a $128\times128$ grid with eight-connected moves of cost $\ell(1+6s)$, where $\ell$ is the step length and $s$ the slope; steps steeper than 35\% are penalized heavily, so a route always exists but crosses a steep step only when there is no alternative. The user clicks a start and a goal; the route is planned on the selected reconstruction and checked against the LiDAR surface, counting steps that would be too steep in reality. This turns height errors into a concrete cost: a reconstruction that flattens a wall invents a passage, and one that adds a plateau over water blocks a real path.
+
+To show the planner in a planetary setting, the viewer includes two $1.2$--$1.5$\,km windows of Jezero crater, the Perseverance landing site, using the USGS HiRISE terrain model (1\,m posts) and orthomosaic (25\,cm)~\cite{fergason2020trn}, read remotely without downloading the full mosaics. The second window is selected automatically as the area of highest relief west of the landing site and contains the delta front, with about 100\,m of relief; the planner climbs it along a 1.08\,km route without exceeding 35\%. We stress that this terrain is \emph{not} produced by our networks, which were trained on colour images of Earth cities; it is itself a stereo-photogrammetric product, the same principle as Path~B.
+
+\section{Limitations}
+The height of stereo is calibrated per pair with two ground-truth parameters, which a deployed system would replace by the camera models; we compensate in the comparison but the absolute stereo numbers are optimistic. Ablations of the encoder and of ImageNet pretraining were not run for lack of time. The SGM baseline lacks the official weighted-least-squares filter and its row-wise filling creates streaks, so it is a lower bound on classical stereo. The fusion rule is hand-designed; a learned fusion taking both images and both predictions as input is the obvious next step. Finally, the conclusions hold for two US cities and WorldView-3 imagery.
+
+\section{Conclusion}
+A single image already recovers most of an urban scene to within a meter, but it cannot measure the height of tall structures; learned stereo can, provided it is fine-tuned to the satellite domain, and classical stereo is far behind on these multi-date pairs. Combining them with a simple rule chosen on validation lowers both MAE and RMSE on unseen tiles. The largest remaining error of stereo is not in matching but in turning disparity into height above a non-flat ground, which makes terrain modelling, possibly guided by the single-view network, the most promising direction.
+
+\small
+\begin{thebibliography}{99}\setlength\itemsep{1pt}
+\bibitem{bosch2019semantic} M.~Bosch, K.~Foster, G.~Christie, S.~Wang, G.~D. Hager, and M.~Brown. Semantic stereo for incidental satellite images. In \emph{IEEE Winter Conf.\ on Applications of Computer Vision (WACV)}, pages 1524--1532, 2019.
+\bibitem{chang2018psmnet} J.-R. Chang and Y.-S. Chen. Pyramid stereo matching network. In \emph{CVPR}, pages 5410--5418, 2018.
+\bibitem{christie2020geocentric} G.~Christie, R.~R. R.~M. Abujder, K.~Foster, S.~Hagstrom, G.~D. Hager, and M.~Z. Brown. Learning geocentric object pose in oblique monocular images. In \emph{CVPR}, 2020.
+\bibitem{deng2009imagenet} J.~Deng, W.~Dong, R.~Socher, L.-J. Li, K.~Li, and L.~Fei-Fei. ImageNet: A large-scale hierarchical image database. In \emph{CVPR}, pages 248--255, 2009.
+\bibitem{dijkstra1959} E.~W. Dijkstra. A note on two problems in connexion with graphs. \emph{Numerische Mathematik}, 1:269--271, 1959.
+\bibitem{facciolo2017multidate} G.~Facciolo, C.~de~Franchis, and E.~Meinhardt-Llopis. Automatic 3D reconstruction from multi-date satellite images. In \emph{CVPR Workshops}, pages 57--66, 2017.
+\bibitem{fergason2020trn} R.~L. Fergason et al. Mars 2020 Terrain Relative Navigation HiRISE DTM mosaic. USGS Astrogeology Science Center, 2020. doi:10.5066/P9REJ9JN.
+\bibitem{he2016resnet} K.~He, X.~Zhang, S.~Ren, and J.~Sun. Deep residual learning for image recognition. In \emph{CVPR}, pages 770--778, 2016.
+\bibitem{hirschmuller2008sgm} H.~Hirschm\"uller. Stereo processing by semiglobal matching and mutual information. \emph{IEEE TPAMI}, 30(2):328--341, 2008.
+\bibitem{smp} P.~Iakubovskii. Segmentation Models PyTorch. \url{https://github.com/qubvel/segmentation_models.pytorch}, 2019.
+\bibitem{kendall2017gcnet} A.~Kendall, H.~Martirosyan, S.~Dasgupta, P.~Henry, R.~Kennedy, A.~Bachrach, and A.~Bry. End-to-end learning of geometry and context for deep stereo regression. In \emph{ICCV}, pages 66--75, 2017.
+\bibitem{lesaux2019dfc} B.~Le~Saux, N.~Yokoya, R.~H\"ansch, and M.~Brown. 2019 IEEE GRSS Data Fusion Contest: Large-scale semantic 3D reconstruction. \emph{IEEE Geoscience and Remote Sensing Magazine}, 7(4):33--36, 2019.
+\bibitem{lipson2021raftstereo} L.~Lipson, Z.~Teed, and J.~Deng. RAFT-Stereo: Multilevel recurrent field transforms for stereo matching. In \emph{Int.\ Conf.\ on 3D Vision (3DV)}, pages 218--227, 2021.
+\bibitem{loshchilov2019adamw} I.~Loshchilov and F.~Hutter. Decoupled weight decay regularization. In \emph{ICLR}, 2019.
+\bibitem{mayer2016sceneflow} N.~Mayer, E.~Ilg, P.~H\"ausser, P.~Fischer, D.~Cremers, A.~Dosovitskiy, and T.~Brox. A large dataset to train convolutional networks for disparity, optical flow, and scene flow estimation. In \emph{CVPR}, pages 4040--4048, 2016.
+\bibitem{mcewen2007hirise} A.~S. McEwen et al. Mars Reconnaissance Orbiter's High Resolution Imaging Science Experiment (HiRISE). \emph{J.\ Geophysical Research: Planets}, 112(E5):E05S02, 2007.
+\bibitem{mou2018im2height} L.~Mou and X.~X. Zhu. IM2HEIGHT: Height estimation from single monocular imagery via fully residual convolutional-deconvolutional network. arXiv:1802.10249, 2018.
+\bibitem{paszke2019pytorch} A.~Paszke et al. PyTorch: An imperative style, high-performance deep learning library. In \emph{NeurIPS}, pages 8024--8035, 2019.
+\bibitem{ronneberger2015unet} O.~Ronneberger, P.~Fischer, and T.~Brox. U-Net: Convolutional networks for biomedical image segmentation. In \emph{MICCAI}, LNCS 9351, pages 234--241, 2015.
+\bibitem{smith2019superconvergence} L.~N. Smith and N.~Topin. Super-convergence: Very fast training of neural networks using large learning rates. In \emph{Proc.\ SPIE 11006, Artificial Intelligence and Machine Learning for Multi-Domain Operations Applications}, 2019.
+\bibitem{teed2020raft} Z.~Teed and J.~Deng. RAFT: Recurrent all-pairs field transforms for optical flow. In \emph{ECCV}, pages 402--419, 2020.
+\bibitem{zbontar2016mccnn} J.~\v{Z}bontar and Y.~LeCun. Stereo matching by training a convolutional neural network to compare image patches. \emph{JMLR}, 17(65):1--32, 2016.
+\end{thebibliography}
+\end{document}
