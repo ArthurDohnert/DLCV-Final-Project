@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Terreno reconstruído por satélite</title>
+</head>
+<body>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: cena 3D em tela cheia; painel de instrumentos flutuante (lateral no desktop, gaveta inferior no celular). */
+:root {
+  --ground: #0d1416;      /* fundo da cena, ardósia azul-esverdeada */
+  --panel: rgba(15, 23, 26, 0.88);
+  --ink: #e6ece9;
+  --muted: #8ea09b;
+  --line: #2b3b3e;
+  --accent: #ffb547;      /* âmbar: rota do rover e seleção */
+  --good: #7dd3a8;
+  --bad: #ff7a6b;
+  --f-label: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --f-body: "Barlow", system-ui, sans-serif;
+  --f-num: "JetBrains Mono", ui-monospace, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+[hidden] { display: none !important; }
+.back { font: 500 12px var(--f-label); letter-spacing: .04em; color: var(--accent); text-decoration: none; }
+.back:hover { text-decoration: underline; }
+body { background: var(--ground); color: var(--ink); font: 15px/1.45 var(--f-body); overflow: hidden; }
+#scene { position: fixed; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; }
+.panel {
+  position: fixed;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  left: max(16px, env(safe-area-inset-left, 0px));
+  width: 320px; max-height: calc(100% - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 18px; display: flex; flex-direction: column; gap: 16px;
+  backdrop-filter: blur(6px);
+}
+.eyebrow { font: 500 12px/1.2 var(--f-label); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+h1 { margin: 4px 0 0; font: 600 28px/1.05 var(--f-label); letter-spacing: 0.01em; text-wrap: balance; }
+.lede { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+.group { display: flex; flex-direction: column; gap: 8px; }
+.label { font: 600 13px/1 var(--f-label); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); display: flex; justify-content: space-between; }
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; background: #0a1012; border: 1px solid var(--line); border-radius: 8px; padding: 3px; }
+.seg button {
+  appearance: none; border: 0; border-radius: 6px; background: transparent; color: var(--ink);
+  font: 500 14px/1.15 var(--f-body); padding: 8px 6px; cursor: pointer; text-align: center;
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+}
+.seg.scenes { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
+.seg button small { font: 400 11px/1 var(--f-num); color: var(--muted); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: #1a1205; }
+.seg button[aria-pressed="true"] small { color: #3d2a0c; }
+.seg button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type="range"] { width: 100%; accent-color: var(--accent); }
+.num { font-family: var(--f-num); font-variant-numeric: tabular-nums; }
+.toggle { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 500; }
+.toggle input { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }
+.route-note { font-size: 13.5px; color: var(--ink); padding: 10px 12px; border-radius: 8px; background: #0a1012; border-left: 3px solid var(--muted); }
+.route-note.ok { border-left-color: var(--good); }
+.route-note.warn { border-left-color: var(--bad); }
+.route-note.pick { border-left-color: var(--accent); }
+body.picking #scene { cursor: crosshair; }
+.legend { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; font: 11px var(--f-num); color: var(--muted); }
+.legend .bar { height: 8px; border-radius: 4px; }
+.foot { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.foot a { color: var(--ink); }
+.status { position: fixed; inset: 0; display: grid; place-items: center; color: var(--muted); font: 500 14px var(--f-label); letter-spacing: 0.1em; text-transform: uppercase; pointer-events: none; }
+.hint { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); font: 12px var(--f-body); color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+@media (max-width: 720px) {
+  .panel {
+    top: auto; left: max(12px, env(safe-area-inset-left, 0px)); right: max(12px, env(safe-area-inset-right, 0px));
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: auto; max-height: 46%; padding: 14px; gap: 12px;
+  }
+  h1 { font-size: 22px; }
+  .lede, .hint { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+
+<canvas id="scene" aria-label="Visualização 3D do terreno reconstruído"></canvas>
+<div class="status" id="status">Carregando terreno…</div>
+
+<aside class="panel" aria-label="Controles do visualizador">
+  <header>
+    <a class="back" href="../">← Projeto / project page</a>
+    <div class="eyebrow" id="eyebrow">DFC2019 · US3D</div>
+    <h1>Terreno reconstruído por satélite</h1>
+    <p class="lede" id="lede">Altura de cada ponto estimada a partir de fotos de satélite, comparada com o LiDAR. Arraste para girar, role para aproximar.</p>
+  </header>
+
+  <div class="group" id="scene-group">
+    <div class="label">Cena</div>
+    <div class="seg scenes" role="group" aria-label="Cena" id="scenes"></div>
+  </div>
+
+  <div class="group">
+    <div class="label"><span>Fonte da altura</span><span>RMSE nesta cena</span></div>
+    <div class="seg" role="group" aria-label="Fonte da altura">
+      <button type="button" id="src-real" data-src="real" aria-pressed="false">LiDAR<small>verdade</small></button>
+      <button type="button" id="src-a" data-src="a" aria-pressed="false">1 foto<small id="rmse-a">A</small></button>
+      <button type="button" id="src-b" data-src="b" aria-pressed="false">2 fotos<small id="rmse-b">B</small></button>
+      <button type="button" id="src-ab" data-src="ab" aria-pressed="true">Fusão<small id="rmse-ab">A+B</small></button>
+    </div>
+  </div>
+
+  <div class="group">
+    <div class="label">Cobertura</div>
+    <div class="seg" role="group" aria-label="Cobertura do terreno">
+      <button type="button" id="tex-sat" data-tex="sat" aria-pressed="true">Satélite</button>
+      <button type="button" id="tex-h" data-tex="height" aria-pressed="false">Altura</button>
+    </div>
+    <div class="legend" id="legend" hidden>
+      <span>0 m</span><span class="bar" id="legend-bar"></span><span id="legend-max">30 m</span>
+    </div>
+  </div>
+
+  <div class="group">
+    <div class="label"><span>Vista</span></div>
+    <div class="seg" role="group" aria-label="Vista">
+      <button type="button" id="view-3d" data-view="3d" aria-pressed="true">3D inclinado</button>
+      <button type="button" id="view-2d" data-view="2d" aria-pressed="false">2D de cima</button>
+    </div>
+  </div>
+
+  <div class="group">
+    <label class="label" for="exag"><span>Exagero vertical</span><span class="num" id="exag-val">1,5×</span></label>
+    <input type="range" id="exag" min="1" max="4" step="0.25" value="1.5">
+  </div>
+
+  <div class="group">
+    <label class="toggle" for="route"><input type="checkbox" id="route" checked> Rota do rover</label>
+    <div class="seg" role="group" aria-label="Pontos da rota">
+      <button type="button" id="rt-auto" data-rt="auto" aria-pressed="true">Automática</button>
+      <button type="button" id="rt-pick" data-rt="pick" aria-pressed="false">Escolher no mapa</button>
+    </div>
+    <div class="route-note" id="route-note"></div>
+  </div>
+
+  <div class="foot">
+    <span id="meta"></span>
+    <span id="tile-note" hidden></span>
+    <span>RMSE: erro da altura nesta cena, nos pixels com LiDAR. 1 imagem: U-Net. 2 imagens: RAFT-Stereo. Fusão: A no chão, B no que é alto, só A quando a geometria do par é ruim (regra escolhida na validação).</span>
+    <span>As fotos de satélite quase não mostram as paredes dos prédios; nas laterais, a textura aparece esticada.</span>
+  </div>
+</aside>
+<div class="hint">Arraste: girar · Botão direito: mover · Roda: zoom</div>
+
+<script src="data.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+const RAW = window.VIEWER_DATA;
+const TILES = RAW.tiles || [RAW];          // data.js antigo (uma cena) continua funcionando
+let D = TILES[0];
+const N = D.mesh;                        // todas as cenas: malha 256 x 256
+let SIZE = D.size_m, HALF = SIZE / 2;    // lado da cena em metros (Terra ~307 m; Marte 1,2–1,5 km)
+const CITY = { JAX: "Jacksonville", OMA: "Omaha" };
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const fmt = (x, d = 1) => x.toLocaleString("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d });
+
+// ---------- dados ----------
+function decode(b64) {
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const dm = new Int16Array(bytes.buffer), out = new Float32Array(dm.length);
+  for (let i = 0; i < dm.length; i++) out[i] = dm[i] / 10;
+  return out;
+}
+function decodeAll(t) { const o = {}; for (const k in t.heights) o[k] = decode(t.heights[k]); return o; }
+let H = decodeAll(D);
+
+// ---------- cena ----------
+const canvas = document.getElementById("scene");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d1416);
+scene.fog = new THREE.Fog(0x0d1416, SIZE * 1.6, SIZE * 4);
+const camera = new THREE.PerspectiveCamera(40, 1, 1, SIZE * 10);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.maxPolarAngle = THREE.MathUtils.degToRad(84);
+controls.minDistance = SIZE * 0.15;
+controls.maxDistance = SIZE * 3;
+
+scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x2a2418, 0.9));
+const sun = new THREE.DirectionalLight(0xfff1dd, 1.6);
+sun.position.set(-SIZE, SIZE * 1.4, SIZE * 0.6);
+scene.add(sun);
+
+let geo, pos, colors;
+function makeGeo() {
+  geo = new THREE.PlaneGeometry(SIZE, SIZE, N - 1, N - 1);
+  geo.rotateX(-Math.PI / 2);
+  pos = geo.attributes.position;
+  colors = new Float32Array(N * N * 3);
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+}
+makeGeo();
+
+const hideStatus = () => { document.getElementById("status").hidden = true; };
+const loader = new THREE.TextureLoader();
+function loadTex(t, done) {
+  const x = loader.load(t.texture, done, undefined, done);
+  x.colorSpace = THREE.SRGBColorSpace;
+  x.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return x;
+}
+let tex = loadTex(D, hideStatus);
+setTimeout(hideStatus, 4000);
+const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 1, metalness: 0 });
+const terrain = new THREE.Mesh(geo, mat);
+scene.add(terrain);
+
+const base = new THREE.Mesh(new THREE.BoxGeometry(1, 3, 1), new THREE.MeshStandardMaterial({ color: 0x1b2427, roughness: 1 }));
+function fitScale() {                     // tudo o que depende do tamanho da cena
+  base.scale.set(SIZE, 1, SIZE);
+  scene.fog.near = SIZE * 1.6; scene.fog.far = SIZE * 4;
+  camera.far = SIZE * 10; camera.updateProjectionMatrix();
+  controls.minDistance = SIZE * 0.15; controls.maxDistance = SIZE * 3;
+  sun.position.set(-SIZE, SIZE * 1.4, SIZE * 0.6);
+}
+fitScale();
+base.position.y = -2;
+scene.add(base);
+
+// ---------- estado ----------
+const state = { src: H.ab ? "ab" : "b", tex: "sat", view: "3d", exag: 1.5, route: true, tile: 0 };
+const shown = new Float32Array(H[state.src]);    // alturas exibidas (m), animadas entre fontes
+
+// paleta da altura: verde-petróleo -> verde -> amarelo -> branco
+const STOPS = [[0, [0.10, 0.20, 0.24]], [0.25, [0.13, 0.45, 0.42]], [0.5, [0.45, 0.68, 0.33]], [0.75, [0.95, 0.80, 0.32]], [1, [0.98, 0.96, 0.90]]];
+function ramp(t) {
+  t = Math.min(1, Math.max(0, t));
+  for (let k = 1; k < STOPS.length; k++) {
+    if (t <= STOPS[k][0]) {
+      const [t0, c0] = STOPS[k - 1], [t1, c1] = STOPS[k], u = (t - t0) / (t1 - t0);
+      return c0.map((v, i) => v + (c1[i] - v) * u);
+    }
+  }
+  return STOPS.at(-1)[1];
+}
+document.getElementById("legend-bar").style.background =
+  `linear-gradient(90deg, ${STOPS.map(([t, c]) => `rgb(${c.map(v => Math.round(v * 255)).join(",")}) ${t * 100}%`).join(",")})`;
+
+function applyHeights() {
+  for (let i = 0; i < N * N; i++) pos.setY(i, shown[i] * state.exag);
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();   // o raycast dos cliques usa a esfera envolvente
+  if (state.tex === "height") {
+    for (let i = 0; i < N * N; i++) {
+      const c = ramp(shown[i] / (D.vmax || 30));
+      colors[i * 3] = c[0]; colors[i * 3 + 1] = c[1]; colors[i * 3 + 2] = c[2];
+    }
+    geo.attributes.color.needsUpdate = true;
+  }
+  drawRoute();
+}
+
+let morph = null;
+function setSource(src) {
+  state.src = src;
+  const from = Float32Array.from(shown), to = H[src];
+  if (reduced) { shown.set(to); applyHeights(); return; }
+  morph = { from, to, t0: performance.now(), dur: 650 };
+}
+
+// ---------- rota ----------
+const routeGroup = new THREE.Group();
+scene.add(routeGroup);
+function heightAt(x, z) {
+  const fc = (x + HALF) / SIZE * (N - 1), fr = (z + HALF) / SIZE * (N - 1);
+  const c0 = Math.max(0, Math.min(N - 2, Math.floor(fc))), r0 = Math.max(0, Math.min(N - 2, Math.floor(fr)));
+  const u = fc - c0, v = fr - r0, h = (r, c) => shown[r * N + c];
+  return (h(r0, c0) * (1 - u) + h(r0, c0 + 1) * u) * (1 - v) + (h(r0 + 1, c0) * (1 - u) + h(r0 + 1, c0 + 1) * u) * v;
+}
+function toWorld([i, j]) {
+  const g = D.rover_grid, x = (j + 0.5) / g * SIZE - HALF, z = (i + 0.5) / g * SIZE - HALF;
+  return new THREE.Vector3(x, heightAt(x, z) * state.exag + 1.6 * K(), z);
+}
+const K = () => SIZE / 307;              // espessura das linhas e marcadores acompanha a escala
+function tube(path, color, radius, opacity = 1) {
+  radius *= K();
+  const pts = path.map(toWorld);
+  const curve = new THREE.CatmullRomCurve3(pts, false, "centripetal");
+  const m = new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity });
+  return new THREE.Mesh(new THREE.TubeGeometry(curve, Math.max(64, pts.length * 3), radius, 6, false), m);
+}
+function marker(p, color) {
+  const k = K(), m = new THREE.Mesh(new THREE.CylinderGeometry(2.2 * k, 2.2 * k, 10 * k, 20), new THREE.MeshBasicMaterial({ color }));
+  m.position.copy(p).add(new THREE.Vector3(0, 4 * k, 0));
+  return m;
+}
+// Mesmo planejador do src/viewer_export.py: Dijkstra em 8 vizinhos na grade do rover;
+// degrau mais íngreme que max_slope é intransponível; custo = distância * (1 + 6 * inclinação).
+const gridCache = new Map();
+function grid(src) {                         // superfície da fonte reduzida para a grade do rover
+  const key = state.tile + ":" + src;
+  if (gridCache.has(key)) return gridCache.get(key);
+  const g = D.rover_grid, k = N / g, h = H[src], out = new Float32Array(g * g);
+  for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+    let sum = 0;
+    for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) sum += h[(i * k + a) * N + j * k + b];
+    out[i * g + j] = sum / (k * k);
+  }
+  gridCache.set(key, out);
+  return out;
+}
+// soft = true (pontos escolhidos): degraus íngremes são permitidos com custo muito alto, então
+// sempre existe uma rota e ela só passa do limite quando não há alternativa (ex.: subir uma pedra).
+function planOn(h, start, goal, soft = true) {
+  const g = D.rover_grid, cell = SIZE / g, maxs = D.max_slope;
+  const dist = new Float64Array(g * g).fill(Infinity), prev = new Int32Array(g * g).fill(-1);
+  const s0 = start[0] * g + start[1], s1 = goal[0] * g + goal[1];
+  const heap = [[0, s0]]; dist[s0] = 0;
+  const push = x => { heap.push(x); let i = heap.length - 1;
+    while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+  const pop = () => { const top = heap[0], last = heap.pop();
+    if (heap.length) { heap[0] = last; let i = 0;
+      for (;;) { const l = 2 * i + 1, r = l + 1; let m = i;
+        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+        if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } }
+    return top; };
+  while (heap.length) {
+    const [d, u] = pop();
+    if (u === s1) break;
+    if (d > dist[u]) continue;
+    const i = (u / g) | 0, j = u % g;
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      if (!di && !dj) continue;
+      const a = i + di, b = j + dj;
+      if (a < 0 || b < 0 || a >= g || b >= g) continue;
+      const v = a * g + b, run = cell * Math.hypot(di, dj), slope = Math.abs(h[v] - h[u]) / run;
+      if (slope > maxs && !soft) continue;
+      const nd = d + run * (1 + 6 * slope) + (slope > maxs ? run * 400 * (slope / maxs) : 0);
+      if (nd < dist[v]) { dist[v] = nd; prev[v] = u; push([nd, v]); }
+    }
+  }
+  if (s0 !== s1 && prev[s1] < 0) return { path: [], length_m: 0, blocked_steps_on_truth: null };
+  const path = [];
+  for (let u = s1; u !== -1; u = u === s0 ? -1 : prev[u]) path.push([(u / g) | 0, u % g]);
+  path.reverse();
+  let len = 0, bad = 0, steepHere = 0;
+  const t = grid("real");
+  for (let k = 1; k < path.length; k++) {
+    const [i0, j0] = path[k - 1], [i1, j1] = path[k], run = cell * Math.hypot(i1 - i0, j1 - j0);
+    len += run;
+    if (Math.abs(t[i1 * g + j1] - t[i0 * g + j0]) / run > maxs) bad++;
+    if (Math.abs(h[i1 * g + j1] - h[i0 * g + j0]) / run > maxs) steepHere++;
+  }
+  return { path, length_m: len, blocked_steps_on_truth: bad, steep_here: steepHere };
+}
+// pontos escolhidos pelo usuário (null = rota automática gravada no data.js)
+const pick = { on: false, start: null, goal: null, cache: {} };
+function currentRoutes() {
+  if (!pick.start || !pick.goal) return { real: D.routes.real, mine: D.routes[state.src] };
+  const key = `${state.tile}:${pick.start}:${pick.goal}`;
+  if (pick.cache.key !== key) pick.cache = { key };
+  for (const s of ["real", state.src]) if (!pick.cache[s]) pick.cache[s] = planOn(grid(s), pick.start, pick.goal);
+  return { real: pick.cache.real, mine: pick.cache[state.src] };
+}
+function drawRoute() {
+  routeGroup.children.forEach(o => { o.geometry.dispose(); o.material.dispose(); });
+  routeGroup.clear();
+  updateRouteNote();
+  if (!state.route) return;
+  if (pick.on && pick.start && !pick.goal) { routeGroup.add(marker(toWorld(pick.start), 0x7dd3a8)); return; }
+  const R = currentRoutes(), ref = R.real.path, mine = R.mine.path;
+  if (state.src !== "real" && ref.length) routeGroup.add(tube(ref, 0xffffff, 0.6, 0.55));
+  if (mine.length > 1) routeGroup.add(tube(mine, 0xffb547, 1.3));
+  const a = pick.goal ? pick.start : ref[0], b = pick.goal ? pick.goal : ref.at(-1);
+  if (a) routeGroup.add(marker(toWorld(a), 0x7dd3a8));
+  if (b) routeGroup.add(marker(toWorld(b), 0xff7a6b));
+}
+function updateRouteNote() {
+  const el = document.getElementById("route-note");
+  el.className = "route-note";
+  if (!state.route) { el.textContent = "Rota oculta."; return; }
+  if (pick.on && !pick.start) { el.classList.add("pick"); el.textContent = "Clique no terreno para marcar a partida do rover."; return; }
+  if (pick.on && !pick.goal) { el.classList.add("pick"); el.textContent = "Agora clique no destino."; return; }
+  const R = currentRoutes(), r = R.mine, ref = R.real;
+  if (pick.goal) {
+    const lim = `${fmt(D.max_slope * 100, 0)}%`, again = " Clique de novo para outra rota.";
+    const steep = n => n ? `<span class="num">${n}</span> ${n > 1 ? "trechos passam" : "trecho passa"} de ${lim} de inclinação` : `nenhum trecho passa de ${lim} de inclinação`;
+    el.classList.add(r.blocked_steps_on_truth ? "warn" : "ok");
+    if (state.src === "real") {
+      el.innerHTML = `Melhor rota sobre o terreno ${H.a ? "real (LiDAR)" : "(DTM)"}: <span class="num">${fmt(r.length_m, 0)} m</span>; ${steep(r.blocked_steps_on_truth)}` +
+        (r.blocked_steps_on_truth ? " — não há caminho mais suave até esse ponto; o rover teria de escalar ali." : ".") + again;
+    } else {
+      el.innerHTML = `Rota planejada sobre esta reconstrução (âmbar): <span class="num">${fmt(r.length_m, 0)} m</span>; nela, ${steep(r.steep_here)}. ` +
+        `No terreno real, ${steep(r.blocked_steps_on_truth)}. Linha branca: melhor rota real (<span class="num">${fmt(ref.length_m, 0)} m</span>).` + again;
+    }
+    return;
+  }
+  if (state.src === "real") {
+    el.classList.add("ok");
+    el.innerHTML = `Rota de referência sobre o ${H.a ? "LiDAR" : "DTM HiRISE"}: <span class="num">${fmt(ref.length_m, 0)} m</span>, sem degraus acima de ${fmt(D.max_slope * 100, 0)}% de inclinação.` +
+      (pick.goal ? " Clique de novo para escolher outros pontos." : "");
+  } else if (!r.path.length) {
+    el.classList.add("warn");
+    el.innerHTML = `Sobre esta reconstrução o planejador não acha caminho: ela fecha as passagens que existem no terreno real. Linha branca: rota real.`;
+  } else {
+    const bad = r.blocked_steps_on_truth;
+    el.classList.add(bad ? "warn" : "ok");
+    el.innerHTML = `Rota planejada aqui (âmbar): <span class="num">${fmt(r.length_m, 0)} m</span>. ` +
+      (bad ? `No terreno real, <span class="num">${bad}</span> trechos dela seriam íngremes demais para o rover.` : `Nenhum trecho seria intransponível no terreno real.`) +
+      ` Linha branca: rota real.` + (pick.goal ? " Clique de novo para escolher outros pontos." : "");
+  }
+}
+
+// ---------- câmera ----------
+// Enquadramento: no computador o painel ocupa a esquerda, então o terreno vai para a direita;
+// no celular a gaveta ocupa a parte de baixo, então o terreno sobe e a câmera se afasta.
+function viewFor(v) {
+  const narrow = innerWidth <= 720;
+  const off = narrow ? new THREE.Vector3(0, 0, SIZE * 0.42) : new THREE.Vector3(-SIZE * 0.2, 0, SIZE * 0.04);
+  const pos = v === "3d"
+    ? new THREE.Vector3(SIZE * 0.42, SIZE * 0.62, SIZE * 0.95).multiplyScalar(narrow ? 1.55 : 1.12)
+    : new THREE.Vector3(0, SIZE * (narrow ? 2.7 : 1.8), 0.01);
+  return { pos: pos.add(off), target: off.clone() };
+}
+let fly = null;
+function setView(v) {
+  state.view = v;
+  const to = viewFor(v);
+  if (reduced) { camera.position.copy(to.pos); controls.target.copy(to.target); return; }
+  fly = { p0: camera.position.clone(), t0: controls.target.clone(), to, s: performance.now(), dur: 800 };
+}
+{ const v0 = viewFor("3d"); camera.position.copy(v0.pos); controls.target.copy(v0.target); }
+
+// ---------- interface ----------
+function press(groupAttr, value) {
+  document.querySelectorAll(`[data-${groupAttr}]`).forEach(b => b.setAttribute("aria-pressed", String(b.dataset[groupAttr] === value)));
+}
+document.querySelectorAll("[data-src]").forEach(b => b.addEventListener("click", () => { press("src", b.dataset.src); setSource(b.dataset.src); }));
+document.querySelectorAll("[data-view]").forEach(b => b.addEventListener("click", () => { press("view", b.dataset.view); setView(b.dataset.view); }));
+document.querySelectorAll("[data-tex]").forEach(b => b.addEventListener("click", () => {
+  state.tex = b.dataset.tex; press("tex", state.tex);
+  mat.map = state.tex === "sat" ? tex : null;
+  mat.vertexColors = state.tex === "height";
+  mat.needsUpdate = true;
+  document.getElementById("legend").hidden = state.tex !== "height";
+  applyHeights();
+}));
+const exag = document.getElementById("exag");
+exag.addEventListener("input", () => {
+  state.exag = Number(exag.value);
+  document.getElementById("exag-val").textContent = fmt(state.exag, state.exag % 1 ? 2 : 0).replace(/0$/, "") + "×";
+  applyHeights();
+});
+document.getElementById("route").addEventListener("change", e => { state.route = e.target.checked; drawRoute(); });
+document.querySelectorAll("[data-rt]").forEach(b => b.addEventListener("click", () => {
+  press("rt", b.dataset.rt);
+  pick.on = b.dataset.rt === "pick"; pick.start = pick.goal = null; pick.cache = {};
+  document.body.classList.toggle("picking", pick.on);
+  if (pick.on && !state.route) { state.route = true; document.getElementById("route").checked = true; }
+  drawRoute();
+}));
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+let down = null;
+canvas.addEventListener("pointerdown", e => { down = [e.clientX, e.clientY]; });
+canvas.addEventListener("pointerup", e => {
+  if (!pick.on || !down || e.button !== 0 || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;  // arrasto = girar
+  const r = canvas.getBoundingClientRect();
+  ndc.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObject(terrain)[0];
+  if (!hit) return;
+  const g = D.rover_grid, clamp = v => Math.max(0, Math.min(g - 1, v));
+  const cellIJ = [clamp(Math.floor((hit.point.z + HALF) / SIZE * g)), clamp(Math.floor((hit.point.x + HALF) / SIZE * g))];
+  if (!pick.start || pick.goal) { pick.start = cellIJ; pick.goal = null; }
+  else pick.goal = cellIJ;
+  drawRoute();
+});
+
+function updateInfo() {
+  const M = D.metrics || {};
+  for (const k of ["a", "b", "ab"]) {
+    const el = document.getElementById(`rmse-${k}`);
+    el.textContent = M[`${k}_rmse`] != null ? `${fmt(M[`${k}_rmse`], 2)} m` : { a: "A", b: "B", ab: "A+B" }[k];
+  }
+  for (const k of ["a", "b", "ab"]) document.getElementById(`src-${k}`).hidden = !H[k];
+  document.getElementById("src-real").innerHTML = H.a ? "LiDAR<small>verdade</small>" : "DTM<small>HiRISE</small>";
+  const city = CITY[D.pair.slice(0, 3)] || "";
+  document.getElementById("eyebrow").textContent = D.eyebrow || `DFC2019 · US3D · ${city}`;
+  document.getElementById("tile-note").textContent = D.note || "";
+  document.getElementById("tile-note").hidden = !D.note;
+  document.getElementById("lede").textContent = H.a
+    ? "Altura de cada ponto estimada a partir de fotos de satélite, comparada com o LiDAR. Arraste para girar, role para aproximar."
+    : "Terreno real da cratera Jezero, medido por estéreo a partir de órbita. Escolha dois pontos e veja a rota do rover. Arraste para girar.";
+  document.getElementById("legend-max").textContent = `${fmt(D.vmax || 30, 0)} m`;
+  document.getElementById("meta").innerHTML =
+    `Par <span class="num">${D.pair.replace(/_$/, "")}</span> · área de <span class="num">${fmt(SIZE, 0)} × ${fmt(SIZE, 0)} m</span>` +
+    (M.m_por_px ? ` · <span class="num">${fmt(M.m_por_px, 2)} m</span> de altura por pixel de disparidade` : "");
+}
+
+// ---------- cenas ----------
+const scenesEl = document.getElementById("scenes");
+TILES.forEach((t, i) => {
+  const b = document.createElement("button");
+  b.type = "button"; b.dataset.tile = String(i); b.setAttribute("aria-pressed", String(i === 0));
+  b.innerHTML = `${t.label || t.pair.replace(/_$/, "")}<small>${t.pair.replace(/_$/, "")}</small>`;
+  b.addEventListener("click", () => setTile(i));
+  scenesEl.appendChild(b);
+});
+document.getElementById("scene-group").hidden = TILES.length < 2;
+function setTile(i) {
+  if (i === state.tile) return;
+  state.tile = i; press("tile", String(i));
+  const vinhaDeMarte = !H.a;
+  D = TILES[i]; H = decodeAll(D);
+  pick.start = pick.goal = null; pick.cache = {};
+  if (!H[state.src] || (vinhaDeMarte && H.ab)) { state.src = H.ab ? "ab" : H.b ? "b" : "real"; press("src", state.src); }
+  if (D.size_m !== SIZE) {               // outra escala (ex.: Marte): refaz a malha sem animação
+    SIZE = D.size_m; HALF = SIZE / 2;
+    const old = geo; makeGeo(); terrain.geometry = geo; old.dispose();
+    fitScale(); shown.set(H[state.src]); morph = null;
+    setView(state.view);
+  }
+  const old = tex;
+  tex = loadTex(D, () => { if (state.tex === "sat") { mat.map = tex; mat.needsUpdate = true; } old.dispose(); });
+  updateInfo();
+  setSource(state.src);
+}
+updateInfo();
+
+// ---------- laço ----------
+function resize() {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize);
+resize();
+applyHeights();
+
+const ease = t => 1 - Math.pow(1 - t, 3);
+renderer.setAnimationLoop(now => {
+  if (morph) {
+    const t = Math.min(1, (now - morph.t0) / morph.dur), e = ease(t);
+    for (let i = 0; i < shown.length; i++) shown[i] = morph.from[i] + (morph.to[i] - morph.from[i]) * e;
+    applyHeights();
+    if (t === 1) morph = null;
+  }
+  if (fly) {
+    const t = Math.min(1, (now - fly.s) / fly.dur), e = ease(t);
+    camera.position.lerpVectors(fly.p0, fly.to.pos, e);
+    controls.target.lerpVectors(fly.t0, fly.to.target, e);
+    if (t === 1) fly = null;
+  }
+  controls.update();
+  renderer.render(scene, camera);
+});
+</script>
+
+</body>
+</html>

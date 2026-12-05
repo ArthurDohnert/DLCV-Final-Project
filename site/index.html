@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One image or two? · 3D terrain from satellite images</title>
+<meta name="description" content="Single-view deep learning, learned stereo and their fusion for 3D terrain reconstruction from satellite images, with rover path planning on Earth and Mars.">
+<meta property="og:title" content="One image or two? 3D terrain from satellite images">
+<meta property="og:description" content="U-Net vs. RAFT-Stereo vs. their fusion on US3D, an error analysis of satellite stereo, and rover routes from Jacksonville to Jezero crater.">
+<meta property="og:image" content="media/poster.jpg">
+<meta name="theme-color" content="#0d1416">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root {
+  --ground: #0d1416; --ground-2: #111b1e; --panel: #142023; --line: #24363a;
+  --ink: #e6ece9; --muted: #93a6a1; --accent: #ffb547; --mint: #7dd3a8; --coral: #ff7a6b;
+  --f-head: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --f-body: "Barlow", system-ui, sans-serif;
+  --f-num: "JetBrains Mono", ui-monospace, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 17px/1.6 var(--f-body); overflow-x: clip; }
+a { color: inherit; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 max(4vw, 18px); }
+nav { position: sticky; top: 0; z-index: 10; background: rgba(13, 20, 22, .82); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 58px; gap: 16px; }
+.brand { font: 600 19px var(--f-head); letter-spacing: .02em; text-decoration: none; }
+.brand span { color: var(--accent); }
+nav ul { display: flex; gap: 22px; list-style: none; margin: 0; padding: 0; font: 500 15px var(--f-body); }
+nav ul a { text-decoration: none; color: var(--muted); }
+nav ul a:hover { color: var(--ink); }
+
+.hero { padding: clamp(36px, 6vw, 80px) 0 clamp(28px, 4vw, 56px); }
+.hero .wrap { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(24px, 4vw, 56px); align-items: center; }
+h1 { font: 700 clamp(44px, 6.4vw, 78px)/0.98 var(--f-head); margin: 0 0 18px; letter-spacing: -.01em; text-wrap: balance; }
+h1 em { font-style: normal; color: var(--accent); }
+.lede { font-size: clamp(17px, 1.6vw, 20px); color: #c9d4d0; margin: 0 0 28px; max-width: 34em; }
+.cta { display: flex; flex-wrap: wrap; gap: 12px; }
+.btn { display: inline-flex; align-items: center; gap: 8px; min-height: 46px; padding: 0 20px; border-radius: 10px; font: 600 16px var(--f-body); text-decoration: none; border: 1px solid var(--line); background: var(--panel); transition: border-color .15s, transform .15s; }
+.btn:hover { border-color: var(--muted); transform: translateY(-1px); }
+.btn.primary { background: var(--accent); color: #1a1205; border-color: var(--accent); }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.video { position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 30px 80px rgba(0, 0, 0, .45); background: #0a1012; aspect-ratio: 16 / 9; }
+.video video { width: 100%; height: 100%; display: block; object-fit: cover; }
+
+.stats { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--ground-2); }
+.stats .wrap { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.stat { padding: 26px 22px; border-left: 1px solid var(--line); }
+.stat:first-child { border-left: 0; padding-left: 0; }
+.stat b { display: block; font: 500 clamp(30px, 3.4vw, 42px)/1.05 var(--f-num); color: var(--accent); }
+.stat span { display: block; margin-top: 8px; font-size: 15px; color: var(--muted); line-height: 1.4; }
+
+section { padding: clamp(48px, 7vw, 92px) 0 0; }
+h2 { font: 700 clamp(32px, 3.6vw, 46px)/1.05 var(--f-head); margin: 0 0 14px; text-wrap: balance; }
+.kicker { font: 600 15px var(--f-head); letter-spacing: .08em; text-transform: uppercase; color: var(--mint); margin-bottom: 10px; }
+.intro { max-width: 46em; color: #c9d4d0; margin: 0 0 32px; }
+.paths { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px 22px 20px; }
+.card h3 { font: 600 24px var(--f-head); margin: 0 0 4px; }
+.card .tag { font: 500 13px var(--f-num); color: var(--accent); margin-bottom: 12px; display: block; }
+.card p { margin: 0; color: #c2cdc9; font-size: 16px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 16px; }
+th, td { padding: 11px 12px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; white-space: normal; }
+thead th { font: 600 14px var(--f-head); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+td { font-family: var(--f-num); font-size: 15px; }
+td:first-child { font-family: var(--f-body); font-size: 16px; }
+tr.final td { color: var(--accent); font-weight: 500; }
+tr.sep td { border-top: 1px solid #3a5054; }
+.table-note { color: var(--muted); font-size: 14px; margin-top: 10px; }
+.scroll { overflow-x: auto; }
+.split { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: clamp(22px, 4vw, 48px); align-items: start; }
+
+figure { margin: 0; }
+figure img { width: 100%; display: block; border-radius: 12px; border: 1px solid var(--line); background: #fff; }
+figcaption { color: var(--muted); font-size: 14px; margin-top: 10px; }
+.finding { border-left: 3px solid var(--accent); padding: 4px 0 4px 18px; margin: 0 0 18px; }
+.finding b { color: var(--ink); }
+ul.points { padding-left: 20px; margin: 0; color: #c9d4d0; }
+ul.points li { margin-bottom: 10px; }
+
+.mars { margin-top: clamp(48px, 7vw, 92px); background: linear-gradient(180deg, #17120d 0%, #0d1416 100%); border-top: 1px solid #3a2c1d; padding: clamp(40px, 6vw, 80px) 0; }
+.mars .kicker { color: #f0a46b; }
+.mars figure img { background: #222; }
+
+footer { border-top: 1px solid var(--line); margin-top: clamp(48px, 7vw, 92px); padding: 30px 0 40px; color: var(--muted); font-size: 14px; }
+footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 18px; }
+footer a { color: var(--ink); }
+
+@media (max-width: 900px) {
+  .hero .wrap, .split { grid-template-columns: minmax(0, 1fr); }
+  .stats .wrap { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat:nth-child(3) { border-left: 0; padding-left: 0; }
+  .stat { border-top: 1px solid var(--line); }
+  .stat:nth-child(-n+2) { border-top: 0; }
+  .paths { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) { nav ul { gap: 14px; font-size: 14px; } .brand { font-size: 17px; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .btn { transition: none; } }
+</style>
+</head>
+<body>
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#top">Arthur Dohnert <span>/</span> 3D terrain</a>
+    <ul>
+      <li><a href="viewer/">Viewer</a></li>
+      <li><a href="media/paper.pdf">Paper</a></li>
+      <li><a href="https://github.com/ArthurDohnert/DLCV-Final-Project">Code</a></li>
+    </ul>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div>
+      <h1>One image or two? <em>3D terrain from orbit.</em></h1>
+      <p class="lede">Reconstructing the height of every pixel of a satellite scene with single-view deep learning, learned stereo and their fusion, then planning rover routes on the result, from a city in Florida to an ancient river delta on Mars.</p>
+      <div class="cta">
+        <a class="btn primary" href="viewer/">Open the 3D viewer →</a>
+        <a class="btn" href="media/paper.pdf">Read the paper (PDF)</a>
+        <a class="btn" href="https://github.com/ArthurDohnert/DLCV-Final-Project">Code on GitHub</a>
+      </div>
+    </div>
+    <div class="video">
+      <video src="media/flyover.mp4" poster="media/poster.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Fly-over of the reconstructed terrain"></video>
+    </div>
+  </div>
+</header>
+
+<div class="stats" aria-label="Key results on unseen test tiles">
+  <div class="wrap">
+    <div class="stat"><b>0.91 m</b><span>mean height error of the fusion on test tiles never seen in training</span></div>
+    <div class="stat"><b>−17%</b><span>RMSE of the fusion relative to the single-image network</span></div>
+    <div class="stat"><b>4.8×</b><span>lower disparity error of fine-tuned RAFT-Stereo than classical SGM</span></div>
+    <div class="stat"><b>~50%</b><span>of the stereo error comes from converting disparity to height, not from matching</span></div>
+  </div>
+</div>
+
+<section id="method">
+  <div class="wrap">
+    <div class="kicker">Method</div>
+    <h2>Two ways to see height, and one way to combine them</h2>
+    <p class="intro">All methods are trained on the US3D / IEEE GRSS Data Fusion Contest 2019 stereo track (WorldView-3 images of Jacksonville and Omaha with airborne LiDAR ground truth) and evaluated on the same full images and the same pixels, on 16 test tiles held out by geography.</p>
+    <div class="paths">
+      <div class="card"><h3>Path A · one image</h3><span class="tag">U-Net + ResNet-34</span><p>Regresses height directly from a single image, using shadows, footprints and texture. Gets most of the scene right, but cannot measure how tall a tall building is.</p></div>
+      <div class="card"><h3>Path B · two images</h3><span class="tag">SGM · PSMNet · RAFT-Stereo</span><p>Measures the parallax between two views taken from different angles. RAFT-Stereo, fine-tuned to satellite pairs (negative disparities included), is the best matcher.</p></div>
+      <div class="card"><h3>Fusion</h3><span class="tag">rule fixed on validation</span><p>Trust A on the ground and B on anything tall; fall back to A when the two views are too similar for stereo to be reliable. Reported once on the test set.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="results">
+  <div class="wrap split">
+    <div>
+      <div class="kicker">Results</div>
+      <h2>Test set, 525 image pairs</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Method</th><th>MAE (m)</th><th>RMSE (m)</th><th>&lt; 1 m</th></tr></thead>
+          <tbody>
+            <tr><td>Mean-height baseline</td><td>3.46</td><td>4.34</td><td>4.8%</td></tr>
+            <tr><td>A · U-Net, one image</td><td>1.01</td><td>2.67</td><td>78.1%</td></tr>
+            <tr class="sep"><td>B · SGM (classical)</td><td>4.99</td><td>15.09</td><td>46.5%</td></tr>
+            <tr><td>B · PSMNet</td><td>1.38</td><td>2.44</td><td>57.9%</td></tr>
+            <tr><td>B · RAFT-Stereo, fine-tuned</td><td>1.25</td><td>2.30</td><td>62.8%</td></tr>
+            <tr class="sep final"><td>A + B fusion</td><td>0.91</td><td>2.22</td><td>76.2%</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-note">Stereo heights use a per-pair disparity-to-height line fitted on ground truth (camera models are not distributed); the single-image network gets the same correction as a control (1.06 m / 2.39 m).</p>
+    </div>
+    <div>
+      <div class="kicker">Error analysis</div>
+      <h2>Where does stereo lose?</h2>
+      <p class="finding">With <b>perfect</b> disparity, converting it to height above the ground still leaves <b>1.60 m RMSE</b>, because stereo measures the surface (terrain plus buildings) and hills break the conversion.</p>
+      <ul class="points">
+        <li>Modelling the terrain halves that floor, to 1.04 m, and explains the worst tile: a hilly neighbourhood of Omaha.</li>
+        <li>Using the single-image network to mark the ground raises the fusion to 80% of pixels within 1 m (post-hoc analysis).</li>
+        <li>Stereo fails on water: textureless, reflective rivers come out as 8–10 m plateaus.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="wrap" style="margin-top: 36px">
+    <figure>
+      <img src="media/comparison.jpg" alt="Left image, LiDAR height, and predictions of the single-image network, SGM, RAFT-Stereo and the fusion for a scene with a 60-metre tower" loading="lazy" width="1826" height="1121">
+      <figcaption>A 60 m tower in Jacksonville. The single-image U-Net recognises it but predicts about 22 m; RAFT-Stereo and the fusion reach about 58 m (profile along the dashed line, bottom).</figcaption>
+    </figure>
+  </div>
+</section>
+
+<div class="mars" id="mars">
+  <div class="wrap split">
+    <figure>
+      <img src="media/mars.jpg" alt="3D view of the Jezero crater delta front on Mars with a rover route climbing the scarp" loading="lazy" width="1665" height="1200">
+    </figure>
+    <div>
+      <div class="kicker">Application</div>
+      <h2>From Jacksonville to Jezero</h2>
+      <p class="intro" style="margin-bottom: 18px">Each reconstruction drives an interactive rover planner: click a start and a goal, and the route is computed on the reconstructed surface and checked against the real one, counting every step that would be too steep.</p>
+      <p class="intro" style="margin-bottom: 26px">The same planner runs on the HiRISE terrain model of Jezero crater, where Perseverance landed, climbing the delta front along a 1.1 km route. That terrain was built by the USGS from orbital stereo, the same principle as Path B.</p>
+      <a class="btn primary" href="viewer/">Try it in the viewer →</a>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <div class="wrap">
+    <div>Arthur Dohnert · Universidade Federal do Rio Grande do Sul (UFRGS)<br>Final project, INF01081/CMP620 Deep Learning for Visual Computing, 2026/2</div>
+    <div>Data: US3D / DFC2019 (JHU/APL, IEEE GRSS) · HiRISE DTM and orthomosaic (USGS, NASA/JPL/UArizona)<br><a href="https://github.com/ArthurDohnert/DLCV-Final-Project">github.com/ArthurDohnert/DLCV-Final-Project</a></div>
+  </div>
+</footer>
+</body>
+</html>
