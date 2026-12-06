@@ -1,0 +1,374 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,decorations.pathreplacing,3d}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+
+\definecolor{infred}{RGB}{200,30,45}
+\newcommand{\hA}{h_{\mathrm{A}}}
+\newcommand{\hB}{h_{\mathrm{B}}}
+\newcommand{\resp}[1]{\par\noindent\textbf{Resposta.} #1\par\medskip}
+\setlist{itemsep=2pt,topsep=4pt}
+\tikzset{ar/.style={-{Stealth[length=2mm]},thick}, box/.style={draw,rounded corners=2pt,align=center,inner sep=4pt,minimum height=7mm}}
+
+\title{\textbf{Guia de estudo para a apresentação}\\[2pt]\large Uma imagem ou duas? Terreno 3D a partir de imagens de satélite}
+\author{Arthur Dohnert --- INF01081/CMP620, 2026/2}
+\date{}
+
+\renewcommand{\figurename}{Figura}
+\renewcommand{\tablename}{Tabela}
+\renewcommand{\contentsname}{Sumário}
+\begin{document}
+\maketitle
+\vspace{-1.5em}
+\begin{center}\small
+Parte 1: roteiro dos 6 minutos \quad·\quad Parte 2: base teórica \quad·\quad Parte 3: nosso trabalho em uma página \quad·\quad Parte 4: perguntas prováveis
+\end{center}
+
+\tableofcontents
+
+% =====================================================================
+\section{Roteiro da apresentação (6 minutos, incluindo o demo)}
+
+A regra da disciplina é de no máximo 6 minutos, com mais 3 minutos de perguntas. Os slides 1 a 9 são os principais; os seguintes (depois de ``Thank you'' e das referências) são de apoio e só aparecem se alguém perguntar.
+
+\begin{center}\small
+\begin{tabular}{@{}clp{10.2cm}@{}}
+\toprule
+Slide & Tempo & O que dizer (em uma ou duas frases) \\
+\midrule
+1 & 0:10 & ``Meu projeto compara duas formas de recuperar a altura de cada pixel de uma imagem de satélite.'' \\
+2 & 0:40 & Com uma imagem, a altura é \emph{inferida}; com duas, é \emph{medida} pela paralaxe. Pergunta: qual funciona melhor, onde cada uma erra, e combiná-las ajuda? Dados: US3D, Jacksonville e Omaha, LiDAR como verdade, teste em tiles nunca vistos. \\
+3 & 1:00 & Caminho A: U-Net com codificador ResNet-34 pré-treinado. Caminho B: SGM clássico, PSMNet e RAFT-Stereo ajustada ao domínio. A disparidade vira altura por uma reta por par. A fusão confia em A no chão e em B no que é alto. \\
+4 & 0:45 & A acerta mais pixels; B erra menos nos erros grandes. A fusão reduz o MAE em 10\% e o RMSE em 17\%. A RAFT-Stereo erra 4,8 vezes menos que o SGM. \\
+5 & 0:30 & A torre de 60\,m: a U-Net acha 22\,m, o estéreo acha 58\,m. Uma imagem não mede escala; duas medem. \\
+6 & 0:30 & Metade do erro do estéreo não é da rede: é a conversão de disparidade para altura acima do solo, por causa do relevo. \\
+7 & 1:15 & Demo no navegador (ou o vídeo de 33\,s): trocar 1 foto $\rightarrow$ fusão na torre, escolher uma rota, mostrar Marte. \\
+8 & 0:40 & Conclusões e limitações (calibração por par usando a verdade, regra de fusão manual, água, só duas cidades). \\
+9 & 0:30 & Extensões: conversão que modela o terreno, fusão aprendida, modelos de câmera, ablações, treinar em Marte. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Dicas práticas.} Use o seu notebook (a disciplina recomenda). Deixe abertos antes de começar: o \texttt{slides.pdf}, o site \texttt{dlcv-final-project.vercel.app} já na cena ``Prédio de 60 m'' e o \texttt{sobrevoo\_en.mp4} como plano B, caso a internet falhe. O demo ao vivo come tempo: se estiver atrasado, passe só o vídeo (33\,s).
+
+% =====================================================================
+\section{Base teórica}
+
+\subsection{Imagens de satélite, altura e mapas de elevação}
+Três superfícies aparecem no trabalho (Figura~\ref{fig:dsm}):
+\begin{itemize}
+  \item \textbf{DSM} (modelo digital de superfície): a altitude do que se vê de cima, incluindo telhados e copas.
+  \item \textbf{DTM} (modelo digital de terreno): a altitude do chão nu.
+  \item \textbf{AGL} (altura acima do solo, também chamada nDSM): $\text{AGL} = \text{DSM} - \text{DTM}$. É o \emph{alvo} do nosso trabalho: 0 no chão, 10\,m num prédio de 10\,m, qualquer que seja o relevo.
+\end{itemize}
+O \textbf{LiDAR} aerotransportado mede o DSM com pulsos de laser; o US3D já fornece o AGL derivado dele. A \textbf{GSD} (ground sample distance) é o tamanho de um pixel no chão: cerca de 0,3\,m no WorldView-3.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.9]
+  \fill[brown!25] (0,0) -- (0,0.6) .. controls (3,1.4) and (6,0.2) .. (11,1.3) -- (11,0) -- cycle;
+  \draw[very thick,brown!70!black] (0,0.6) .. controls (3,1.4) and (6,0.2) .. (11,1.3) node[right]{DTM};
+  \fill[gray!45] (2.0,1.03) rectangle (3.0,3.0);
+  \fill[green!45!black!60] (6.6,0.82) circle (0.7);
+  \fill[gray!45] (8.4,0.95) rectangle (9.6,2.2);
+  \draw[very thick,infred] (0,0.6) .. controls (1,0.85) .. (2,1.03) -- (2,3.0) -- (3,3.0) -- (3,1.1) .. controls (5,0.9) .. (5.9,0.8) arc (180:0:0.7) .. controls (7.8,0.9) .. (8.4,0.95) -- (8.4,2.2) -- (9.6,2.2) -- (9.6,1.05) .. controls (10.3,1.15) .. (11,1.3);
+  \node[infred] at (1.6,3.2) {DSM};
+  \draw[<->,thick] (2.5,1.1) -- node[right,font=\small]{AGL} (2.5,2.95);
+\end{tikzpicture}
+\caption{O DSM segue telhados e árvores; o DTM, o chão. O alvo é a diferença (AGL). O estéreo mede algo próximo do DSM; por isso, em terreno inclinado, converter disparidade em AGL com uma única reta gera erro (Seção~\ref{sec:analise}).}
+\label{fig:dsm}
+\end{figure}
+
+\subsection{Geometria do estéreo e disparidade}
+Duas imagens da mesma região, tiradas de ângulos diferentes, mostram objetos altos ``deslocados'' entre si: é a \textbf{paralaxe} (Figura~\ref{fig:stereo}). Depois da \textbf{retificação epipolar}, as imagens são reamostradas de modo que um ponto do chão apareça \emph{na mesma linha} nas duas. Assim, a correspondência vira uma busca em 1D: para o pixel $(x,y)$ da esquerda, procura-se $(x-d,\,y)$ na direita. O deslocamento $d$ é a \textbf{disparidade}.
+
+\begin{itemize}
+  \item Quanto mais alto o ponto, maior o deslocamento: a disparidade é aproximadamente \emph{proporcional à altura}. Para satélites, que olham de muito longe, $h \approx a\,d + b$.
+  \item $m = |a|$ é quantos metros de altura cada pixel de disparidade representa. Se as duas vistas têm ângulos parecidos (pouca ``base''), um prédio inteiro desloca poucos pixels, e $m$ é grande: um erro de 1\,px vira muitos metros. Por isso usamos $m$ como medida da \textbf{geometria do par} (boa: $m<1$; ruim: $m\ge2$).
+  \item No US3D, a ordem esquerda/direita não segue a direção da órbita, então metade das disparidades é \textbf{negativa}. Isso é incomum em visão computacional (em carros e no SceneFlow, $d>0$ sempre) e foi decisivo para a RAFT-Stereo.
+  \item Diferenças de \textbf{data e estação} entre as duas imagens (árvores com e sem folhas, sombras diferentes) tornam a correspondência mais difícil do que em pares tirados no mesmo instante.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.85]
+  \draw[thick] (-0.5,0) -- (8.5,0);
+  \fill[gray!40] (3.5,0) rectangle (4.5,2.4);
+  \node[draw,fill=white,minimum size=5mm] (s1) at (0.8,5.2) {};
+  \node[draw,fill=white,minimum size=5mm] (s2) at (7.2,5.2) {};
+  \node[above=1pt of s1,font=\small] {vista 1};
+  \node[above=1pt of s2,font=\small] {vista 2};
+  \draw[dashed,blue] (s1) -- (4,2.4) -- (5.33,0);
+  \draw[dashed,red] (s2) -- (4,2.4) -- (2.67,0);
+  \fill (4,2.4) circle (2pt) node[above right,font=\small]{topo};
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (2.67,-0.15) -- node[below=5pt,font=\small]{paralaxe $\propto$ altura} (5.33,-0.15);
+  % imagens retificadas
+  \begin{scope}[xshift=10cm,yshift=0.6cm]
+    \draw (0,2.4) rectangle (3,4.4); \node[font=\small] at (1.5,4.65) {esquerda};
+    \draw (0,0) rectangle (3,2); \node[font=\small] at (1.5,-0.25) {direita};
+    \draw[gray] (0,3.4) -- (3,3.4); \draw[gray] (0,1.0) -- (3,1.0);
+    \fill[blue] (1.9,3.4) circle (2.2pt); \fill[red] (1.1,1.0) circle (2.2pt);
+    \draw[gray,dotted] (1.9,3.4) -- (1.9,1.0);
+    \draw[<->,thick] (1.1,0.65) -- node[below,font=\small]{$d$} (1.9,0.65);
+    \node[font=\scriptsize,align=center] at (1.5,2.2) {mesma linha};
+  \end{scope}
+\end{tikzpicture}
+\caption{Esquerda: o topo de um prédio aparece em posições diferentes no chão conforme o ângulo de visada. Direita: após a retificação, o ponto correspondente está na mesma linha; o deslocamento horizontal é a disparidade $d$.}
+\label{fig:stereo}
+\end{figure}
+
+\subsection{Redes convolucionais, ResNet e pré-treino}
+Uma \textbf{CNN} aplica filtros aprendidos (convoluções) em camadas; as primeiras detectam bordas e texturas, as profundas detectam partes e objetos. \emph{Pooling} ou convoluções com passo reduzem a resolução e aumentam o campo receptivo (quanto da imagem cada neurônio ``vê'').
+
+A \textbf{ResNet}~(He et al., 2016) introduziu a \textbf{conexão residual}: cada bloco aprende uma correção $F(x)$ e soma a entrada, $y = F(x) + x$ (Figura~\ref{fig:unet}, direita). Isso facilita o fluxo do gradiente e permite treinar redes muito profundas. A ResNet-34 tem 34 camadas em blocos de duas convoluções $3\times3$.
+
+\textbf{Pré-treino na ImageNet}: o codificador começa com pesos aprendidos na classificação de 1,2 milhão de fotos. Os filtros iniciais (bordas, texturas, formas) servem para qualquer imagem, então a rede converge mais rápido e generaliza melhor com poucos dados. Isso é \emph{transfer learning}.
+
+\subsection{U-Net (Caminho A)}
+A \textbf{U-Net}~[5] é uma arquitetura \emph{codificador--decodificador} criada para segmentação de imagens biomédicas (Figura~\ref{fig:unet}):
+\begin{itemize}
+  \item o \textbf{codificador} reduz a resolução passo a passo e aumenta o número de canais: entende o \emph{contexto} (``isto é um prédio, aquilo é sombra'');
+  \item o \textbf{decodificador} volta à resolução original com aumentos de resolução (\emph{up-convolutions});
+  \item as \textbf{conexões de atalho} (\emph{skip connections}) concatenam os mapas do codificador aos do decodificador na mesma escala, devolvendo os detalhes finos (bordas de prédios) que o codificador perdeu.
+\end{itemize}
+A saída tem o mesmo tamanho da entrada, um valor por pixel. Na nossa versão (biblioteca \texttt{segmentation\_models\_pytorch}), o codificador é uma ResNet-34 pré-treinada, e a saída é um número real por pixel (a altura), treinado por \textbf{regressão} com perda L1, $\frac{1}{N}\sum|h_{\text{pred}}-h_{\text{real}}|$, só nos pixels com verdade.
+
+\textbf{Limitação fundamental}: vista de cima, uma casa e um prédio alto podem ter aparência parecida; a rede infere a altura por pistas (tamanho da sombra, tipo de telhado), não a mede. Isso explica a torre de 60\,m estimada em 22\,m.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.82, every node/.style={font=\scriptsize}]
+  \foreach \i/\h/\w in {0/3.2/0.35,1/2.4/0.5,2/1.6/0.7,3/0.9/0.9} {
+    \fill[blue!20,draw=blue!60] (\i*1.2,-\h/2) rectangle ++(\w,\h);
+    \fill[orange!25,draw=orange!70] (9.0-\i*1.2-\w,-\h/2) rectangle ++(\w,\h);
+  }
+  \foreach \i/\h/\w in {0/3.2/0.35,1/2.4/0.5,2/1.6/0.7,3/0.9/0.9}
+    \draw[ar,gray] (\i*1.2+\w,\h/2-0.1) -- (9.0-\i*1.2-\w,\h/2-0.1);
+  \node at (2.1,-2.1) {codificador (ResNet-34)};
+  \node at (6.9,-2.1) {decodificador};
+  \node[gray] at (4.5,1.95) {conexões de atalho};
+  \draw[ar] (-0.8,0) -- (0,0) node[pos=0,left]{imagem};
+  \draw[ar] (9.0,0) -- (9.8,0) node[right,align=left]{altura\\por pixel};
+  \begin{scope}[xshift=13.4cm,yshift=-1.4cm]
+    \node[box] (c1) at (0,1) {conv $3\times3$};
+    \node[box] (c2) at (0,2.2) {conv $3\times3$};
+    \node[draw,circle,inner sep=1pt] (p) at (0,3.3) {$+$};
+    \draw[ar] (0,-0.1) -- (c1); \draw[ar] (c1) -- (c2); \draw[ar] (c2) -- (p); \draw[ar] (p) -- (0,4.1) node[above]{$y=F(x)+x$};
+    \draw[ar] (0,0.2) -- (1.2,0.2) -- (1.2,3.3) -- (p);
+    \node at (0,-0.35) {$x$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Esquerda: U-Net; a resolução cai no codificador e volta no decodificador, e os atalhos levam os detalhes de cada escala. Direita: bloco residual da ResNet.}
+\label{fig:unet}
+\end{figure}
+
+\subsection{Correspondência estéreo clássica: SGM (baseline)}
+Para cada pixel e cada disparidade candidata, calcula-se um \textbf{custo de correspondência} (quão diferentes são as vizinhanças dos dois pontos). Escolher, pixel a pixel, a disparidade de menor custo gera muito ruído. O \textbf{Semi-Global Matching}~[3] adiciona uma suavidade:
+\[
+  E(D) = \sum_p C(p, d_p) + \sum_{q \in N(p)} P_1\,[|d_p-d_q|=1] + P_2\,[|d_p-d_q|>1],
+\]
+ou seja, penaliza pouco ($P_1$) mudanças de 1\,px entre vizinhos (superfícies inclinadas) e muito ($P_2$) saltos maiores (só nas bordas de objetos). Minimizar isso em 2D é difícil; o SGM aproxima somando otimizações exatas em 1D ao longo de várias direções (8 ou 16) que chegam a cada pixel (Figura~\ref{fig:sgm}), e escolhe a disparidade de menor custo agregado. Usamos a versão do OpenCV (StereoSGBM) com os parâmetros do baseline oficial do concurso.
+
+\textbf{Por que foi tão mal aqui}: só 68\% dos pixels tiveram resposta confiável; telhados sem textura, sombras e mudanças de estação confundem custos feitos à mão. Preenchemos o resto pela linha, o que gera as listras visíveis nas figuras.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.55]
+  \draw[step=1,gray!40] (0,0) grid (8,8);
+  \fill[infred] (4,4) circle (5pt);
+  \foreach \a in {0,45,...,315} \draw[ar,blue!70] ($(4,4)+(\a:3.6)$) -- ($(4,4)+(\a:0.4)$);
+  \node[right,font=\small,align=left] at (8.6,4) {custos agregados ao longo de\\8 direções 1D que chegam ao pixel};
+\end{tikzpicture}
+\caption{SGM: cada direção é uma otimização 1D exata (programação dinâmica); a soma das direções aproxima a otimização 2D.}
+\label{fig:sgm}
+\end{figure}
+
+\subsection{Estéreo com aprendizado: volume de custo e PSMNet}
+As redes de estéreo substituem os custos feitos à mão por \textbf{características aprendidas}. A ideia central é o \textbf{volume de custo} (Figura~\ref{fig:cost}): extraem-se características das duas imagens com a mesma CNN (pesos compartilhados) e, para cada disparidade candidata $d$, combinam-se as características do pixel $(x,y)$ da esquerda com as do pixel $(x-d,y)$ da direita. O resultado é um volume $H \times W \times D$ (mais canais).
+
+Na \textbf{PSMNet}~[2]:
+\begin{itemize}
+  \item o \textbf{SPP} (\emph{spatial pyramid pooling}) agrega contexto em várias escalas (regiões de 8 a 64 pixels), para que regiões sem textura ``herdem'' informação da vizinhança;
+  \item o volume é formado pela \textbf{concatenação} das características esquerda e direita em cada $d$, a 1/4 da resolução;
+  \item \textbf{convoluções 3D} regularizam o volume (olham juntos vizinhos em $x$, $y$ e $d$), como o SGM faz com $P_1$ e $P_2$, mas aprendido;
+  \item a disparidade sai por \textbf{regressão suave} (\emph{soft argmin}): $\hat d = \sum_d d \cdot \mathrm{softmax}(-c_d)$, que é diferenciável e dá precisão de subpixel.
+\end{itemize}
+Usamos a variante básica (sem os \emph{hourglasses} empilhados), com $D$ cobrindo de $-64$ a $+64$ para incluir as disparidades negativas, treinada do zero com perda \emph{smooth} L1. Removemos a normalização em lote (\emph{batch norm}) dos ramos do SPP, porque com lote 1 a estatística degenerava.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x={(1cm,0cm)},y={(0.45cm,0.35cm)},z={(0cm,1cm)}, scale=0.95]
+  \foreach \d in {0,...,5} {
+    \filldraw[fill=blue!\the\numexpr 10+\d*8\relax,draw=blue!60,opacity=0.85] (0,\d,0) -- (3,\d,0) -- (3,\d,2) -- (0,\d,2) -- cycle;
+  }
+  \draw[ar] (3.3,0,-0.25) -- (3.3,5.6,-0.25) node[below right,font=\small]{disparidade $d$};
+  \node[font=\small] at (1.5,-1.1,0) {largura $W$};
+  \node[font=\small,rotate=90] at (-0.5,0,1) {altura $H$};
+  \node[font=\small,align=left,anchor=west] at (6.6,2,2.2) {cada fatia: custo de casar o pixel $(x,y)$\\da esquerda com $(x-d,y)$ da direita;\\a rede escolhe, por pixel, a fatia mais provável};
+\end{tikzpicture}
+\caption{Volume de custo: uma ``pilha'' de mapas, um por disparidade candidata.}
+\label{fig:cost}
+\end{figure}
+
+\subsection{RAFT-Stereo}
+A \textbf{RAFT-Stereo}~[4] adapta a RAFT, uma rede de fluxo óptico, para o estéreo (Figura~\ref{fig:raft}):
+\begin{enumerate}
+  \item \textbf{Codificadores}: um extrai características das duas imagens; outro, só da esquerda, extrai \emph{contexto} para inicializar a parte recorrente.
+  \item \textbf{Volume de correlação}: para cada pixel da esquerda, o produto escalar com \emph{todos} os pixels da mesma linha na direita ($C_{ijk} = \langle f_{ij}, g_{ik}\rangle$). Como cobre a linha inteira, \textbf{não há intervalo fixo de disparidades}: negativas e positivas são representadas sem mudar nada. Uma pirâmide de correlação (reduzindo a última dimensão) dá visão de curto e longo alcance.
+  \item \textbf{Atualização iterativa}: começa com $d=0$. A cada iteração, a rede ``consulta'' o volume perto da estimativa atual e unidades recorrentes convolucionais (\textbf{ConvGRU}, em várias resoluções) propõem uma correção $\Delta d$. Usamos 16 iterações no treino e 32 na inferência.
+  \item \textbf{Perda em sequência}: L1 em todas as iterações, com pesos que crescem exponencialmente ($\gamma=0{,}9$), para que as últimas estimativas pesem mais.
+\end{enumerate}
+Diferente da PSMNet, usa só convoluções 2D (mais leve) e pode refinar quantas vezes se quiser.
+
+\textbf{Domínio}: os pesos públicos foram treinados no \textbf{SceneFlow}, um dataset sintético de cenas 3D renderizadas, sempre com disparidades positivas. Aplicada direto ao US3D (\emph{zero-shot}), a rede falha: EPE de 64\,px. Com \textbf{ajuste fino} (\emph{fine-tuning}: continuar o treino nos nossos dados, com taxa de aprendizado baixa e normalização em lote congelada), chega a 1,16\,px. Esse é um exemplo clássico de \emph{domain gap}.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=5mm and 7mm, every node/.style={font=\small}]
+  \node[box,fill=gray!10] (I) {imagens\\esq. e dir.};
+  \node[box,fill=red!10,right=of I] (E) {codificador\\de características};
+  \node[box,fill=red!10,right=of E] (C) {correlação\\da linha inteira};
+  \node[box,fill=orange!20,right=12mm of C] (L) {consulta perto\\de $d_k$};
+  \node[box,fill=orange!20,below=8mm of L] (G) {ConvGRU\\(multinível)};
+  \node[box,fill=green!12,left=12mm of G] (U) {$d_{k+1} = d_k + \Delta d$};
+  \draw[ar] (I) -- (E); \draw[ar] (E) -- (C); \draw[ar] (C) -- (L); \draw[ar] (L) -- (G); \draw[ar] (G) -- (U);
+  \draw[ar] (U.north east) -- node[above left,font=\scriptsize]{repete $K$ vezes} (L.south west);
+\end{tikzpicture}
+\caption{RAFT-Stereo: o volume é calculado uma vez; a disparidade é refinada iterativamente.}
+\label{fig:raft}
+\end{figure}
+
+\subsection{Métricas}
+\begin{itemize}
+  \item \textbf{MAE} (erro absoluto médio): $\frac1N\sum|e|$. ``Em média, erro de quantos metros.''
+  \item \textbf{RMSE} (raiz do erro quadrático médio): $\sqrt{\frac1N\sum e^2}$. Pune erros grandes; um método com MAE maior pode ter RMSE menor se errar menos ``feio''. É o que acontece com a RAFT-Stereo versus a U-Net.
+  \item \textbf{Erro $<$ 1\,m}: fração de pixels com erro menor que 1\,m.
+  \item \textbf{EPE} (\emph{end-point error}): erro médio da disparidade, em pixels. \textbf{D1}: fração de pixels com erro de disparidade acima de 3\,px.
+\end{itemize}
+
+\subsection{Detalhes de treino que podem ser perguntados}
+\begin{itemize}
+  \item \textbf{AdamW}: Adam (taxa de aprendizado adaptativa por parâmetro) com decaimento de peso desacoplado, que regulariza melhor.
+  \item \textbf{Decaimento cosseno} da taxa (U-Net, PSMNet) e \textbf{one-cycle} (RAFT): a taxa sobe rápido e depois desce até quase zero.
+  \item \textbf{Precisão mista} (\texttt{float16}): mais rápido e menos memória na GPU.
+  \item \textbf{Aumento de dados}: recortes aleatórios; na U-Net também giros e espelhamentos. No estéreo, \emph{só espelhamento vertical}: o horizontal trocaria o sentido das disparidades e quebraria a geometria.
+  \item \textbf{Hardware}: GPUs RTX 4090 do cluster PCAD/UFRGS, com SLURM, jobs de até 24\,h e retomada automática a partir do último \emph{checkpoint}.
+\end{itemize}
+
+\subsection{Planejamento de rota (Dijkstra)}
+O terreno vira uma grade de $128\times128$ células. Cada passo para uma das 8 vizinhas custa $\ell(1+6s)$, com $\ell$ o comprimento e $s$ a inclinação. Passos acima de 35\% recebem uma penalidade enorme: a rota sempre existe, mas só sobe algo íngreme se não houver alternativa. O \textbf{algoritmo de Dijkstra} encontra o caminho de menor custo total. A rota é planejada sobre a reconstrução e conferida no LiDAR, contando os trechos que seriam íngremes demais na realidade.
+
+% =====================================================================
+\section{O nosso trabalho em uma página}
+\label{sec:analise}
+\begin{itemize}
+  \item \textbf{Dados}: US3D/DFC2019~[1], 4.292 pares, divididos por tile: treino 68 tiles (3.110 pares), validação 16 (657), teste 16 (525). Tudo escolhido na validação; o teste foi rodado uma única vez.
+  \item \textbf{Conversão disparidade $\rightarrow$ altura}: os arquivos não trazem os modelos de câmera, então ajustamos $h=a\,d+b$ por par na verdade (dois números por par). Para ser justo, A também recebe uma reta por par (``A + ajuste'': 1,06\,m / 2,39\,m).
+  \item \textbf{Fusão}: $w = \mathrm{clip}\big((\max(\hA,\hB)-1)/2,\,0,\,1\big)$, $h=(1-w)\hA+w\hB$; se $m\ge2$, só A. Ou seja: chão ($<1$\,m) $\rightarrow$ A; acima de 3\,m $\rightarrow$ B; entre 1 e 3\,m, uma mistura linear.
+\end{itemize}
+
+\begin{center}\small
+\begin{tabular}{lccccc}
+\toprule
+Teste (525 pares) & MAE & RMSE & $<$1\,m & EPE & D1 \\
+\midrule
+Baseline (altura média) & 3,46 & 4,34 & 4,8\% & -- & -- \\
+A: U-Net & 1,01 & 2,67 & 78,1\% & -- & -- \\
+B: SGM & 4,99 & 15,09 & 46,5\% & 5,62 & 25,2\% \\
+B: PSMNet & 1,38 & 2,44 & 57,9\% & 1,32 & 7,6\% \\
+B: RAFT-Stereo ajustada & 1,25 & 2,30 & 62,8\% & 1,17 & 6,3\% \\
+\textbf{A+B: fusão final} & \textbf{0,91} & \textbf{2,22} & 76,2\% & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+  \item \textbf{Geometria boa} (368 pares): A 0,84/2,36; RAFT 0,98/1,95; fusão 0,71/\textbf{1,82} (\,$-23\%$ de RMSE).
+  \item \textbf{Análise de erros}: convertendo a disparidade \emph{verdadeira}, a reta deixa 1,60\,m de RMSE (com plano: 1,21; com terreno de forma livre: 1,04). $1{,}60^2/2{,}30^2 \approx 0{,}48$: cerca de metade do erro quadrático da RAFT vem da conversão. O pior tile (OMA\_276) tem colinas.
+  \item \textbf{Correção post hoc} (A marca o chão; B mede relativo a ele): 80,3\% dos pixels abaixo de 1\,m, mas RMSE 2,37\,m. Reportada à parte por ter surgido depois de olhar o teste.
+  \item \textbf{Marte}: DTM HiRISE da USGS (1\,m), não produzido pelas nossas redes; é ele próprio um produto de estéreo fotogramétrico.
+\end{itemize}
+
+% =====================================================================
+\section{Perguntas prováveis e respostas}
+
+\subsection*{Sobre o problema e os dados}
+\textbf{1. Por que não usar só o estéreo, se ele mede a altura?}
+\resp{Porque ele erra mais no pixel típico (MAE 1,25 contra 1,01\,m da U-Net): as duas imagens são de datas diferentes, há sombras e telhados sem textura, e a conversão para altura acima do solo sofre com o relevo. A U-Net acerta muito bem o chão e telhados planos. Cada um é melhor numa parte da cena, por isso a fusão ganha.}
+
+\textbf{2. Por que dividir por tile e não sorteando pares?}
+\resp{Vários pares mostram o mesmo pedaço de chão. Sorteando pares, o mesmo lugar apareceria no treino e no teste, e o resultado seria otimista. Separando por tile, o teste mede generalização para lugares nunca vistos.}
+
+\textbf{3. A reta por par não é ``trapaça'', já que usa a verdade?}
+\resp{Usa dois números por par porque os arquivos não trazem os modelos de câmera. Por isso demos o mesmo benefício à U-Net (``A + ajuste'') e mostramos que a RAFT-Stereo ainda tem RMSE menor (2,30 contra 2,39\,m). Num sistema real, a conversão viria dos modelos de câmera (RPCs); está nas limitações.}
+
+\textbf{4. Por que há disparidades negativas?}
+\resp{No US3D, qual imagem é a ``esquerda'' não segue a direção do satélite; trocando a ordem, o sinal da disparidade inverte. Metade dos pixels tem $d<0$.}
+
+\subsection*{Sobre as redes}
+\textbf{5. Como funciona a U-Net? Para que servem as skip connections?}
+\resp{Codificador reduz a resolução e entende o contexto; decodificador volta à resolução original; os atalhos concatenam os mapas do codificador no decodificador, recuperando bordas finas. Usamos uma ResNet-34 pré-treinada na ImageNet como codificador e saída de regressão (um número por pixel) com perda L1.}
+
+\textbf{6. O que é um volume de custo?}
+\resp{Uma pilha de mapas, um por disparidade candidata: cada fatia diz o quanto o pixel $(x,y)$ da esquerda combina com o $(x-d,y)$ da direita. A PSMNet o regulariza com convoluções 3D e tira a disparidade com um soft argmin.}
+
+\textbf{7. Qual a diferença entre PSMNet e RAFT-Stereo?}
+\resp{A PSMNet tem um intervalo fixo de disparidades e convoluções 3D (pesadas). A RAFT-Stereo correlaciona o pixel com a linha inteira (sem intervalo fixo) e refina a disparidade iterativamente com GRUs convolucionais, só com convoluções 2D.}
+
+\textbf{8. Por que a RAFT-Stereo sem ajuste falhou (EPE de 64\,px)?}
+\resp{Foi treinada no SceneFlow, sintético e sempre com disparidades positivas, e nunca viu satélite. No US3D, metade das disparidades é negativa. Com ajuste fino, o EPE caiu para 1,16\,px. É um caso de diferença de domínio.}
+
+\textbf{9. Por que só espelhamento vertical no estéreo?}
+\resp{O espelhamento horizontal inverteria o sentido da disparidade e trocaria o papel das imagens; o vertical mantém as linhas epipolares.}
+
+\textbf{10. Por que a U-Net achatou a torre de 60\,m?}
+\resp{Ambiguidade de escala: de cima, a altura só aparece por pistas indiretas (sombra, tipo de telhado). Prédios tão altos são raros no treino, então a rede tende a valores típicos. O estéreo mede o deslocamento geométrico, que cresce com a altura.}
+
+\subsection*{Sobre os resultados}
+\textbf{11. Por que a RAFT tem MAE pior e RMSE melhor que a U-Net?}
+\resp{O MAE é dominado pelo pixel típico (chão, onde a U-Net é ótima). O RMSE pune erros grandes, que estão nos prédios altos, onde o estéreo é melhor.}
+
+\textbf{12. Como vocês escolheram os limiares da fusão (1\,m, 3\,m, $m \ge 2$)?}
+\resp{Foram fixados antes, por raciocínio físico (chão abaixo de 1\,m; estéreo confiável no que é alto; geometria ruim quando cada pixel vale mais de 2\,m), e a regra final foi escolhida entre três candidatas \emph{na validação}. O teste foi rodado uma vez.}
+
+\textbf{13. Por que a fusão não ganha no ``erro $<$ 1\,m''?}
+\resp{Ela mistura um pouco de B mesmo onde A já acertava (entre 1 e 3\,m). Na análise post hoc, usando A para marcar o chão, a fusão chega a 80,3\%, acima da U-Net.}
+
+\textbf{14. O que vocês descobriram na análise de erros?}
+\resp{Que metade do erro quadrático do estéreo vem da conversão de disparidade para altura acima do solo: mesmo com a disparidade perfeita, a reta por par deixa 1,60\,m de RMSE, porque o estéreo mede a superfície (terreno + objetos), e o terreno tem relevo.}
+
+\subsection*{Sobre a implementação (para mostrar que foi você)}
+\textbf{15. Onde treinaram e qual foi a maior dificuldade?}
+\resp{No cluster PCAD da UFRGS, em RTX 4090, com jobs SLURM de até 24\,h e retomada por checkpoint. Dificuldades reais: a RAFT falhando sem ajuste (disparidades negativas); a PSMNet com batch norm degenerando no SPP; e, ao retomar o treino da RAFT com outro tamanho de lote, o agendador one-cycle estourou o número de passos e precisou de uma correção.}
+
+\textbf{16. Como o visualizador funciona?}
+\resp{Página estática com three.js: cada cena é uma malha $256\times256$ com a imagem de satélite como textura; ao trocar a fonte, as alturas animam. A rota usa Dijkstra numa grade $128\times128$ com custo proporcional à inclinação e é conferida no LiDAR.}
+
+\textbf{17. Marte usa as suas redes?}
+\resp{Não, e deixo isso claro: o terreno é o DTM do HiRISE produzido pela USGS por estéreo fotogramétrico, o mesmo princípio do Caminho B. As redes foram treinadas em imagens coloridas de cidades da Terra e não se aplicam direto a imagens em tons de cinza de Marte. Treinar com pares HiRISE é uma extensão natural.}
+
+\textbf{18. O que faria com mais tempo?}
+\resp{Conversão que modela o terreno (guiada pela U-Net), fusão aprendida em vez de regra fixa, uso dos modelos de câmera, ablações de codificador e de pré-treino, e treino em dados de Marte.}
+
+% =====================================================================
+\section*{Referências}
+\small
+\begin{enumerate}[label={[\arabic*]}]
+  \item M.~Bosch et al. Semantic stereo for incidental satellite images. WACV, 2019. \url{https://arxiv.org/abs/1811.08739}
+  \item J.-R. Chang e Y.-S. Chen. Pyramid stereo matching network. CVPR, 2018. \url{https://arxiv.org/abs/1803.08669}
+  \item H.~Hirschmüller. Stereo processing by semiglobal matching and mutual information. IEEE TPAMI, 2008. \url{https://doi.org/10.1109/TPAMI.2007.1166}
+  \item L.~Lipson, Z.~Teed e J.~Deng. RAFT-Stereo: Multilevel recurrent field transforms for stereo matching. 3DV, 2021. \url{https://arxiv.org/abs/2109.07547}
+  \item O.~Ronneberger, P.~Fischer e T.~Brox. U-Net: Convolutional networks for biomedical image segmentation. MICCAI, 2015. \url{https://arxiv.org/abs/1505.04597}
+\end{enumerate}
+\end{document}

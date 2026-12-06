@@ -1,0 +1,319 @@
+%% Slides for the INF01081/CMP620 final project, using the Institute of Informatics Beamer theme
+%% (beamerthemeInf.sty by Bruno Menegola, LPPL 1.3: github.com/menegola/inf-beamer).
+\documentclass[aspectratio=169]{beamer}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usetheme{Inf}
+
+\title[One image or two?]{One image or two? 3D terrain from satellite images}
+\subtitle{INF01081/CMP620 -- Deep Learning for Visual Computing -- Final project}
+\date{December 2026}
+\author{Arthur Dohnert}
+\institute{Institute of Informatics --- UFRGS\\\texttt{dlcv-final-project.vercel.app}}
+
+\newcommand{\hA}{h_{\mathrm{A}}}
+\newcommand{\hB}{h_{\mathrm{B}}}
+\newcommand{\hl}[1]{{\color{InfRed}\textbf{#1}}}
+\setbeamerfont{caption}{size=\scriptsize}
+
+\begin{document}
+
+\InfTitlePage
+
+\section{Problem}
+\begin{frame}
+  \frametitle{Problem: height of every pixel from orbit}
+  \begin{columns}[c]
+    \column{0.5\textwidth}
+    \begin{itemize}\small
+      \item \textbf{One image}: height must be \emph{inferred} from appearance (shadows, shapes, texture)
+      \item \textbf{Two images} from different angles: height can be \emph{measured} from parallax (disparity)
+      \item \hl{Which works better, where does each fail, and does combining them help?}
+      \item Data: US3D / DFC2019~[1], 4,292 WorldView-3 stereo pairs (0.3\,m/px) of Jacksonville and Omaha, LiDAR ground truth
+      \item Test on \textbf{16 tiles never seen} in training (split by location)
+    \end{itemize}
+    \column{0.48\textwidth}
+    \includegraphics[width=\linewidth]{viewer_ab.jpg}
+  \end{columns}
+\end{frame}
+
+\section{Technique}
+\begin{frame}
+  \frametitle{Technique}
+  \centering
+\resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[font=\small,
+    box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, inner sep=4pt},
+    data/.style={box, fill=black!6}, net/.style={box, fill=red!12}, res/.style={box, fill=black!14, minimum width=9mm},
+    ar/.style={-{Stealth[length=2mm]}, thick}]
+    \node[data] (L) at (0,1.1) {left image};
+    \node[data] (R) at (0,-1.1) {right image};
+    \node[net]  (U) at (4.6,1.1) {Path A\\U-Net};
+    \node[net]  (S) at (4.6,-1.1) {Path B\\SGM / PSMNet / RAFT-Stereo};
+    \node[box]  (C) at (8.6,-1.1) {$h=a\,d+b$};
+    \node[res]  (HA) at (10.6,1.1) {$\hA$};
+    \node[res]  (HB) at (10.6,-1.1) {$\hB$};
+    \node[net]  (F) at (12.6,0) {fusion\\rule};
+    \node[res]  (H) at (14.9,0) {height\\map};
+    \draw[ar] (L) -- (U); \draw[ar] (U) -- (HA);
+    \draw[ar] (L.south east) -- (S.north west); \draw[ar] (R) -- (S);
+    \draw[ar] (S) -- node[above]{$d$} (C); \draw[ar] (C) -- (HB);
+    \draw[ar] (HA) -- (F); \draw[ar] (HB) -- (F); \draw[ar] (F) -- (H);
+  \end{tikzpicture}}
+  \vspace{0.6em}
+  \begin{columns}[t]
+    \column{0.48\textwidth}
+    \footnotesize
+    \textbf{Path A, one image:} U-Net~[5] with an ImageNet-pretrained ResNet-34 encoder regresses height directly (L1 loss).
+    \column{0.48\textwidth}
+    \footnotesize
+    \textbf{Path B, two images:} classical SGM~[3], PSMNet~[2] (3D cost volume) and RAFT-Stereo~[4] (iterative refinement), fine-tuned to satellite pairs.
+  \end{columns}
+  \vspace{0.5em}
+  \footnotesize
+  \textbf{Fusion} (fixed on validation): trust A on the ground, B on anything above 3\,m, A alone when the two views are too similar ($m \ge 2$ meters per disparity pixel).
+\end{frame}
+
+\section{Results}
+\begin{frame}
+  \frametitle{Test: 525 pairs from 16 unseen tiles}
+  \centering\footnotesize
+  \renewcommand{\arraystretch}{0.95}
+  \begin{tabular}{lccccc}
+    \toprule
+    Method & MAE (m) & RMSE (m) & $<$1\,m & EPE (px) & D1 \\
+    \midrule
+    Baseline (mean height) & 3.46 & 4.34 & 4.8\% & -- & -- \\
+    A: U-Net (1 image) & 1.01 & 2.67 & \textbf{78.1\%} & -- & -- \\
+    A + per-pair fit & 1.06 & 2.39 & 78.0\% & -- & -- \\
+    \midrule
+    B: SGM & 4.99 & 15.09 & 46.5\% & 5.62 & 25.2\% \\
+    B: PSMNet & 1.38 & 2.44 & 57.9\% & 1.32 & 7.6\% \\
+    B: RAFT-Stereo, fine-tuned & 1.25 & 2.30 & 62.8\% & \textbf{1.17} & \textbf{6.3\%} \\
+    \midrule
+    {\color{InfRed}A+B: final fusion} & \textbf{0.91} & \textbf{2.22} & 76.2\% & -- & -- \\
+    \bottomrule
+  \end{tabular}
+  \vspace{0.3em}
+  \begin{itemize}\footnotesize
+    \item A gets most of the scene right; B is better where errors are large (lower RMSE)
+    \item The fusion lowers MAE by \hl{10\%} and RMSE by \hl{17\%} relative to A
+    \item RAFT-Stereo's disparity error is \hl{4.8 times lower} than SGM's; fusing A with SGM \emph{hurts}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Example: a 60\,m tower}
+  \centering
+  \includegraphics[height=0.66\textheight]{fig_ganho_en.png}\\[2pt]
+  {\scriptsize The U-Net recognizes the tower but predicts $\approx$22\,m; RAFT-Stereo and the fusion reach $\approx$58\,m. Over the river, stereo creates an 8--10\,m plateau.}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Error analysis: where does stereo lose?}
+  \begin{columns}[c]
+    \column{0.5\textwidth}
+    \begin{itemize}\footnotesize
+      \item Disparity measures the \textbf{surface} (terrain + objects); the target is height \textbf{above the ground}
+      \item Even with the \emph{true} disparity, the conversion leaves \hl{1.60\,m} RMSE: about \textbf{half} of RAFT-Stereo's squared error is not the network's fault
+      \item Modelling the terrain halves it; the worst tile is a \textbf{hilly} part of Omaha
+    \end{itemize}
+    \column{0.48\textwidth}
+    \centering\small
+    \begin{tabular}{lc}
+      \toprule
+      Conversion (true disparity) & RMSE (m) \\
+      \midrule
+      line $a\,d+b$ (used) & 1.60 \\
+      line + plane & 1.21 \\
+      after free-form terrain & \textbf{1.04} \\
+      \bottomrule
+    \end{tabular}
+  \end{columns}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Demo: 3D viewer and rover routes}
+  \begin{columns}[c]
+    \column{0.42\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{viewer_mars.jpg}\\
+    {\scriptsize Route up the Jezero delta front (Mars, HiRISE terrain)}
+    \column{0.55\textwidth}
+    \centering
+    {\large \texttt{dlcv-final-project.vercel.app}}\\[1em]
+    \begin{itemize}\footnotesize
+      \item 60\,m tower: one image $\rightarrow$ fusion
+      \item Rover route planned on the reconstruction (orange) vs.\ the real terrain (white)
+      \item Mars: same planner on the HiRISE terrain model (USGS)
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\section{Conclusions}
+\begin{frame}
+  \frametitle{Conclusions and limitations}
+  \begin{itemize}\small
+    \item One image already gets most of the scene within 1\,m, but \textbf{cannot measure} tall structures
+    \item Learned stereo can, once \textbf{fine-tuned to the domain} (zero-shot RAFT-Stereo fails: 64\,px EPE); classical SGM is far behind
+    \item A simple fusion lowers MAE by \hl{10\%} and RMSE by \hl{17\%} on unseen tiles (23\% RMSE on good-geometry pairs)
+  \end{itemize}
+  \vspace{0.4em}
+  \textbf{Limitations}
+  \begin{itemize}\small
+    \item Stereo calibrated per pair with ground truth (no camera models); hand-designed fusion rule
+    \item Stereo fails on water; no encoder/pretraining ablations; only two US cities
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Extensions and improvements}
+  \begin{itemize}
+    \item \textbf{Terrain-aware conversion}: estimate the ground (guided by Path A) and convert disparity relative to it; post hoc it already reaches 80\% of pixels within 1\,m
+    \item \textbf{Learned fusion}: a network that takes both images and both predictions, instead of a fixed rule
+    \item \textbf{Camera models (RPCs)}: true triangulation instead of per-pair calibration
+    \item \textbf{Ablations}: other encoders, no pretraining, multi-view (more than two images)
+    \item \textbf{Mars}: train on HiRISE stereo so the networks themselves reconstruct planetary terrain
+  \end{itemize}
+\end{frame}
+
+\section*{}
+\begin{frame}
+  \frametitle{Thank you!}
+  \InfContacts
+\end{frame}
+
+\begin{frame}
+  \frametitle{References}
+  \footnotesize
+  \begin{enumerate}
+    \item[{[1]}] M.~Bosch et al. Semantic stereo for incidental satellite images. WACV, 2019.
+    \item[{[2]}] J.-R. Chang and Y.-S. Chen. Pyramid stereo matching network. CVPR, 2018.
+    \item[{[3]}] H.~Hirschmüller. Stereo processing by semiglobal matching and mutual information. IEEE TPAMI, 2008.
+    \item[{[4]}] L.~Lipson, Z.~Teed and J.~Deng. RAFT-Stereo: Multilevel recurrent field transforms for stereo matching. 3DV, 2021.
+    \item[{[5]}] O.~Ronneberger, P.~Fischer and T.~Brox. U-Net: Convolutional networks for biomedical image segmentation. MICCAI, 2015.
+  \end{enumerate}
+  \vspace{0.6em}
+  Code: \texttt{github.com/ArthurDohnert/DLCV-Final-Project}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Backup slides}
+  \centering\vspace{2em}
+  {\large Details for questions}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Data: US3D / DFC2019 stereo track}
+  \begin{itemize}
+    \item \textbf{4,292 rectified pairs} of WorldView-3 images, $1024\times1024$ px, $\approx$0.3\,m/px~[1]
+    \item Jacksonville (JAX) and Omaha (OMA); ground truth for \textbf{height above ground} and \textbf{disparity} from LiDAR
+    \item Split \textbf{by tile} (no geographic leakage): 68 tiles for training (3,110 pairs), 16 for validation (657), 16 for test (525)
+    \item Challenges:
+    \begin{itemize}
+      \item the two images are taken on \textbf{different dates and seasons}
+      \item $\approx$22\% of pixels have no ground truth; half of the disparities are \textbf{negative}
+      \item no camera models: disparity is turned into height by a line fitted on each pair
+    \end{itemize}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Path A: one image}
+  \begin{itemize}
+    \item \textbf{U-Net}~[5] with a ResNet-34 encoder pretrained on ImageNet
+    \begin{itemize}
+      \item the encoder sees the context; skip connections keep the output sharp at full resolution
+    \end{itemize}
+    \item Direct regression of height above ground, L1 loss on pixels with ground truth only
+    \item $512\times512$ crops, rotations and flips applied jointly to image and height
+    \item AdamW, learning rate $3\cdot10^{-4}$ with cosine decay, 40 epochs, batch 8
+    \item Expected weakness: \hl{scale ambiguity}, since a tall and a short building can look the same from above
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Path B: two images}
+  \begin{itemize}
+    \item \textbf{SGM}~[3] (classical): aggregates matching costs along several 1D paths; official baseline parameters
+    \item \textbf{PSMNet}~[2]: 3D cost volume over candidate disparities, regularized with 3D convolutions
+    \begin{itemize}
+      \item trained from scratch, disparities from $-64$ to $+64$
+    \end{itemize}
+    \item \textbf{RAFT-Stereo}~[4]: all-pairs correlation along the epipolar line, iterative refinement with recurrent units
+    \begin{itemize}
+      \item from the SceneFlow weights \textbf{without fine-tuning it fails} (EPE 64\,px): SceneFlow has no negative disparities and no satellite images
+      \item fine-tuned on US3D (17 epochs): \textbf{1.16\,px} EPE on validation
+    \end{itemize}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{From disparity to height, and the fusion rule}
+  \begin{itemize}
+    \item Per-pair line $h = a\,d + b$ fitted on ground truth, since there are no camera models
+    \begin{itemize}
+      \item $m = |a|$ (meters of height per disparity pixel) measures the \textbf{pair geometry}: $m < 1$ is good, $m \ge 2$ is poor
+      \item fairness control: A also gets a per-pair line (``A + per-pair fit'')
+    \end{itemize}
+    \item \textbf{Fusion}, with the rule fixed \emph{before} looking at the test set:
+    \[
+      w = \mathrm{clip}\!\left(\tfrac{\max(\hA,\hB) - 1}{2},\,0,\,1\right), \qquad h = (1-w)\,\hA + w\,\hB
+    \]
+    \begin{itemize}
+      \item on the ground ($< 1$\,m) trust A; above 3\,m trust B
+      \item if the pair geometry is poor ($m \ge 2$), use A alone
+    \end{itemize}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Effect of pair geometry (MAE / RMSE, in m)}
+  \centering\small
+  \begin{tabular}{lccc}
+    \toprule
+    & good, $m<1$ (368 pairs) & medium (108) & poor, $m\ge2$ (49) \\
+    \midrule
+    A: U-Net & 0.84 / 2.36 & 1.24 / 3.02 & 1.72 / 3.78 \\
+    B: RAFT-Stereo & 0.98 / 1.95 & 1.64 / 2.65 & 2.44 / \textbf{3.54} \\
+    A+B: final fusion & \textbf{0.71} / \textbf{1.82} & \textbf{1.22} / \textbf{2.49} & 1.72 / 3.78 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{1em}
+  \begin{itemize}
+    \item With good geometry (70\% of pairs), the fusion lowers A's RMSE by \hl{23\%}
+    \item The geometry switch protects against weak stereo (such as SGM)\ldots
+    \item \ldots but is too conservative with RAFT-Stereo: on poor pairs, B alone already beats A in RMSE
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{The case of the Omaha hills}
+  \centering
+  \includegraphics[height=0.66\textheight]{fig_perda_en.png}\\[2pt]
+  {\scriptsize RAFT-Stereo misses by only 3.2\,px ($\approx$0.6\,m), yet the height error is 3.6\,m: the predicted ``ramp'' is the terrain relief, which the per-pair line cannot separate.}
+\end{frame}
+
+\begin{frame}
+  \frametitle{3D viewer and rover routes}
+  \begin{columns}[t]
+    \column{0.42\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{viewer_a.jpg}\\
+    {\scriptsize Path A: the tower on the right is flattened}
+    \column{0.42\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{viewer_mars.jpg}\\
+    {\scriptsize Mars: route climbing the Jezero delta front}
+  \end{columns}
+  \vspace{0.3em}
+  \begin{itemize}\footnotesize
+    \item 3D mesh in the browser; switch between LiDAR, A, B and fusion; the route (Dijkstra's algorithm) is planned on the reconstruction and checked on the real terrain
+    \item On Mars: HiRISE terrain model (USGS), also built by stereo, the same principle as Path B
+  \end{itemize}
+\end{frame}
+
+\end{document}
