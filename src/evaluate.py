@@ -209,8 +209,11 @@ def main():
                 err = pred - gt
                 acc[k].add(err); acc_geo[geo][k].add(err)
                 row[f"{k}_rmse"] = float(np.sqrt((err ** 2).mean()))
+                row[f"{k}_sae"] = float(np.abs(err).sum()); row[f"{k}_sse"] = float((err ** 2).sum())
+                row[f"{k}_lt1"] = int((np.abs(err) < 1.0).sum())
             e = np.abs(d_b[m] - disp[m]); epe += e.sum(); d1 += (e > 3).sum(); nd += e.size
             row["B_epe_px"] = float(e.mean()); row["m_por_px"] = m_px
+            row["n"] = int(gt.size); row["B_dae"] = float(e.sum()); row["B_d1n"] = int((e > 3).sum())
             rows.append(row)
             if i < args.save_preds:
                 np.savez_compressed(out / "preds" / f"{pairs[i]}.npz", gt=np.where(amask[0].numpy(), agl, np.nan).astype(np.float16),

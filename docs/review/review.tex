@@ -1,0 +1,471 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx,multirow}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+\setlist{itemsep=2pt,topsep=3pt}
+\newcommand{\yes}{\ensuremath{\checkmark}}
+\newcommand{\no}{--}
+\newcommand{\partly}{$\sim$}
+\newcommand{\todo}[1]{\textcolor{red!70!black}{[#1]}}
+
+\title{Height and Terrain from Satellite Images, from Earth to Mars:\\
+Literature Review, Gap Analysis and Research Plan}
+\author{Arthur Dohnert\\
+\small Instituto de Inform\'atica, UFRGS --- internal working document, \today}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document reviews the literature relevant to the continuation of our course project
+(single-image and stereo height estimation on US3D/DFC2019 Track~2, fused and used for rover
+route planning on Earth and Mars) towards a SIBGRAPI submission. It covers (i) single-view
+height (nDSM) estimation, (ii) deep stereo matching for satellite images, (iii) the conversion
+from disparity to above-ground height, (iv) confidence and uncertainty estimation, (v) Martian
+topography from orbital images, and (vi) traversability-aware planning on orbital maps. We then
+position our work against the 2025--2026 state of the art, identify the gaps that remain open,
+diagnose whether the current models are data- or capacity-limited, and propose a concrete,
+statistically sound experimental protocol and implementation plan, including fine-tuning on Mars
+data from the outset.
+\end{abstract}
+
+\tableofcontents
+
+%======================================================================
+\section{Scope and starting point}
+%======================================================================
+
+\paragraph{Task.} Given a pair of epipolar-rectified WorldView-3 images (US3D, DFC2019
+Track~2~\cite{bosch2019us3d,dfc2019dataport}), estimate per-pixel height above ground (nDSM/AGL,
+in metres). The dataset has 4{,}292 rectified pairs of $1024^2$ pixels at about 0.3\,m/px over
+Jacksonville (JAX) and Omaha (OMA). Disparities are integers and can be negative. We split by
+geographic tile (68/16/16 tiles; 3{,}110/657/525 pairs), so the whole public Track~2 release is
+already in use.
+
+\paragraph{Current system.} \emph{Path A} is a U-Net~\cite{ronneberger2015unet} with an
+ImageNet ResNet-34 encoder that regresses AGL height from the left image. \emph{Path B} is stereo:
+SGM~\cite{hirschmuller2008sgm}, PSMNet~\cite{chang2018psmnet} and fine-tuned
+RAFT-Stereo~\cite{lipson2021raft}. Disparity is turned into height with a per-pair line
+$h=a\,d+b$, whose slope magnitude $m=|a|$ (m/px) we use as a geometry-quality indicator. A
+hand-designed rule fuses the two paths according to relief and geometry. Finally, an interactive
+three.js viewer plans rover routes (Dijkstra on a slope-penalised cost) over Earth tiles and the
+HiRISE DTM of Jezero crater~\cite{usgs2020jezero}.
+
+\begin{table}[h]
+\centering
+\caption{Our current test results (525 pairs, 16 unseen tiles). EPE/D1 in pixels/percent; heights in metres.}
+\label{tab:ours}
+\small
+\begin{tabular}{lccccc}
+\toprule
+Method & MAE & RMSE & $<$1\,m & EPE & D1 \\
+\midrule
+Constant baseline & 3.46 & 4.34 & 4.8\% & & \\
+A: U-Net/ResNet-34 & 1.01 & 2.67 & 78.1\% & & \\
+SGM (OpenCV SGBM) & 4.99 & 15.09 & 46.5\% & 5.62 & 25.2\% \\
+PSMNet & 1.38 & 2.44 & 57.9\% & 1.32 & 7.6\% \\
+RAFT-Stereo, fine-tuned & 1.25 & 2.30 & 62.8\% & 1.17 & 6.3\% \\
+Fusion A+B (rule) & \textbf{0.91} & \textbf{2.22} & 76.2\% & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Known weaknesses that a reviewer will see.}
+\begin{enumerate}[label=W\arabic*.]
+\item The per-pair line $h=a\,d+b$ is \emph{fitted on ground truth}. That is acceptable as an
+      oracle analysis but not as a deployable method. Even with true disparity, the conversion
+      alone has an RMSE floor of 1.60\,m (line), 1.21\,m (plane) and 1.04\,m (free-form terrain).
+\item Each number comes from a single training seed, with no confidence intervals.
+\item The backbones (ResNet-34 U-Net, PSMNet, RAFT-Stereo) are two to five years behind the
+      state of the art, which is now built on depth foundation models (\cref{sec:mono,sec:stereo}).
+\item The fusion rule is hand-designed and has no calibrated notion of uncertainty.
+\item The Mars result is qualitative: there is no Mars training and no quantitative evaluation
+      against the HiRISE DTM.
+\end{enumerate}
+
+%======================================================================
+\section{Single-view height estimation}\label{sec:mono}
+%======================================================================
+
+\paragraph{CNN regressors.} IM2HEIGHT~\cite{mou2018im2height} established fully convolutional
+encoder--decoder regression of nDSM from one image; our Path~A belongs to this family. Christie
+et al.~\cite{christie2020geocentric,christie2021wild} reformulated the problem as
+\emph{geocentric pose}. They predict AGL height together with the flow that maps it to image
+displacement, which explicitly handles off-nadir views. These works were benchmarked on US3D and
+its successors, so they are the natural reference for our Path~A.
+
+\paragraph{Classification--regression and transformers.} HTC-DC Net~\cite{chen2023htcdc}
+combines a ViT backbone with a hybrid classification--regression head over height bins, a design
+that copes better with the long-tailed height distribution of urban scenes. HGDNet, the winner of
+DFC2023 Track~2~\cite{lu2023hgdnet}, uses a height-hierarchy guided dual decoder to couple
+building extraction with height estimation.
+
+\paragraph{Depth foundation models.} The decisive shift since 2024 is the reuse of monocular
+depth foundation models, especially Depth Anything~V2~\cite{yang2024dav2}.
+Depth2Elevation~\cite{hong2025depth2elevation} is, according to its authors, the first
+application of Depth Anything to remote-sensing height estimation. It adds scale modulation
+because the foundation model outputs only relative depth. Depth Any Canopy~\cite{cambrin2024dac}
+fine-tunes Depth Anything~V2 for canopy height with little additional training.
+Prior2DSM~\cite{rafaeli2026prior2dsm} is training-free: it rescales relative depth to metric
+heights at test time from incomplete height priors, and reports up to 46\% lower RMSE than a
+linear fit of the monocular depth.
+
+\paragraph{Synthetic data.} SynRS3D~\cite{song2024synrs3d} provides 69{,}667 synthetic images
+with height labels. Its RS3DAda baseline (DINOv2 ViT-L with a DPT head) shows that synthetic
+pre-training followed by adaptation transfers to real benchmarks.
+
+\paragraph{Implication for us.} A ResNet-34 U-Net is a reasonable course baseline but a weak
+paper baseline. Path~A should move to a Depth-Anything-V2 (or DINOv2) encoder with a DPT head,
+fine-tuned on Track~2. SynRS3D pre-training is optional.
+
+%======================================================================
+\section{Stereo matching for satellite images}\label{sec:stereo}
+%======================================================================
+
+\paragraph{Classical pipelines.} SGM~\cite{hirschmuller2008sgm} remains the workhorse of
+photogrammetric pipelines. S2P~\cite{defranchis2014s2p} showed how to rectify pushbroom images
+locally with the RPC model so that off-the-shelf matchers can be used, and it triangulates the
+resulting disparities back to a DSM. Deep~S2P~\cite{masquil2026deeps2p} has recently plugged
+modern learned matchers (StereoAnywhere, MonSter, FoundationStereo and a satellite-tuned MonSter)
+into S2P.
+
+\paragraph{Deep stereo.} Cost-volume networks (PSMNet~\cite{chang2018psmnet}) were followed by
+iterative refinement (RAFT-Stereo~\cite{lipson2021raft}, IGEV~\cite{xu2023igev}) and by
+stereo foundation models that inject monocular depth priors
+(MonSter~\cite{cheng2025monster}, FoundationStereo~\cite{wen2025foundationstereo}). The survey
+by Tosi et al.~\cite{tosi2025survey} covers the whole field.
+
+\paragraph{Satellite benchmarks and transfer.} On US3D, He et al.~\cite{he2023satstereoeval}
+trained models from scratch on an 80/20 split with a $[-96,96]$ disparity range. They report an
+EPE of 38.53\,px for SGM against 1.52\,px for PSMNet (D1 45.6\% vs.\ 9.5\%). The best EPE was
+AANet's 1.35\,px, although its D1 was 15.6\%. Other datasets are WHU-Stereo~\cite{li2023whustereo}
+(more than 1{,}700 GF-7 pairs over six Chinese cities), SatStereo~\cite{patil2019satstereo} and
+Stellar~\cite{patil2023stellar}, which lets the user choose pairs by time and sun-angle
+difference. SatUnreal~\cite{kim2026satunreal} is a synthetic Unreal-Engine dataset of 10k pairs.
+RAFT-Stereo trained on it reaches an EPE of 2.45\,px on US3D, against 11.76\,px when trained on
+their US3D split, but it does not model negative disparities.
+
+\paragraph{Satellite stereo with foundation priors (2026).} This is the closest prior work.
+Diachronic Stereo~\cite{masquil2026diachronic} fine-tunes MonSter on DFC2019 Track~3 pairs with
+large acquisition-date differences and outperforms fine-tuned RAFT-Stereo and zero-shot
+FoundationStereo in altitude MAE. SeasonStereo~\cite{diaz2026seasonstereo} adds generative
+seasonal augmentation, with about 21.8k Track~3 pairs. IFMA-Stereo~\cite{hu2026ifma} injects
+Depth Anything features into an iterative stereo network and reports an EPE of 1.347\,px and a
+D1 of 7.26\% on US3D.
+
+\begin{table}[h]
+\centering
+\caption{Published US3D disparity errors. \textbf{Splits, crops and disparity ranges differ
+across papers, so the numbers are indicative only.} The comparison in the paper must re-run the
+baselines on our split.}
+\label{tab:us3d}
+\small
+\begin{tabular}{llcc}
+\toprule
+Source & Method & EPE (px) & D1 \\
+\midrule
+He et al.\ 2023~\cite{he2023satstereoeval} & SGM & 38.53 & 45.6\% \\
+ & PSMNet & 1.52 & 9.5\% \\
+ & AANet & 1.35 & 15.6\% \\
+SatUnreal 2026~\cite{kim2026satunreal} & RAFT-Stereo (trained on SatUnreal) & 2.45 & -- \\
+IFMA-Stereo 2026~\cite{hu2026ifma} & DAv2-assisted iterative & 1.347 & 7.26\% \\
+\midrule
+Ours (tile split) & PSMNet & 1.32 & 7.6\% \\
+ & RAFT-Stereo, fine-tuned & 1.17 & 6.3\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Implication for us.} Our fine-tuned RAFT-Stereo is already competitive on our split,
+but the field has moved to MonSter- and FoundationStereo-class models. A fine-tuned MonSter (or
+FoundationStereo) has to be the strong stereo baseline, and RAFT-Stereo stays as the classic one.
+
+%======================================================================
+\section{From disparity to height above ground}\label{sec:conv}
+%======================================================================
+
+The stereo literature reports disparity error (EPE, D1) or DSM altitude error. Our task, however,
+is \emph{height above ground}, which needs two further steps: (a) a disparity-to-elevation
+mapping and (b) removal of the terrain (DSM$\to$DTM).
+
+\paragraph{Disparity to elevation.} With RPC metadata, S2P-style triangulation gives metric
+elevation without ground truth~\cite{defranchis2014s2p}. Track~3 ships RPCs that were already
+bias-corrected against the lidar, whereas Track~2 ships only rectified pairs~\cite{dfc2019dataport}.
+Our per-pair fit is therefore an oracle. We see two GT-free alternatives:
+\begin{enumerate}[label=(\alph*)]
+\item use Track~3 RPCs and triangulate. The catch is that Track~3 pairs must be re-rectified with
+      a pipeline of our own;
+\item \emph{monocular-anchored self-calibration}: fit $a,b$ per pair by robust regression of
+      $h_B=a\,d+b$ onto Path~A's height on pixels that both paths agree are ground or confident.
+      Path~A is metric (in metres) and its errors are largely independent of matching errors, so
+      it can supply the scale that stereo lacks. To our knowledge, no prior work uses a
+      single-view nDSM model to calibrate the disparity-to-height mapping of satellite stereo,
+      which makes this a candidate contribution (\cref{sec:position}).
+\end{enumerate}
+
+\paragraph{DSM$\to$DTM.} Classical ground filters have largely given way to learned ones such as
+DSM2DTM~\cite{bittner2023dsm2dtm}. In our setting the terrain is low-frequency, so a
+learned or robust surface fitted to ``ground'' pixels (we already have a block-median version) is
+enough. What matters is that the terrain estimate is \emph{GT-free}. Our post-hoc
+ground-from-A variant is GT-free, but it raises the RMSE to 2.37\,m, so it needs improvement.
+
+%======================================================================
+\section{Confidence and uncertainty}\label{sec:unc}
+%======================================================================
+
+For stereo, Poggi et al.~\cite{poggi2022confidence} evaluated confidence measures in the deep
+learning era. Mehltretter~\cite{mehltretter2022joint} estimates aleatoric and epistemic
+uncertainty jointly with a Bayesian network trained by variational inference. For general
+regression, the standard tools are heteroscedastic (aleatoric) likelihood
+losses~\cite{kendall2017uncertainties}, deep ensembles~\cite{lakshminarayanan2017ensembles} and
+distribution-free calibration with conformal prediction~\cite{angelopoulos2021conformal}.
+
+\paragraph{Implication for us.} Neither the satellite stereo works of 2026 nor the single-view
+height models we found output a \emph{calibrated} per-pixel uncertainty on height above ground.
+Our multi-seed protocol produces small ensembles anyway, so ensemble variance comes almost for
+free. Adding a Laplace negative-log-likelihood head is cheap. A learned fusion that weights each
+path by its predicted uncertainty is the principled replacement for our hand rule. We would
+evaluate it with sparsification curves (AUSE) and with the empirical coverage of the predicted
+intervals.
+
+%======================================================================
+\section{Mars: orbital topography}\label{sec:mars}
+%======================================================================
+
+\paragraph{Data.} HiRISE stereo DTMs are produced at about 1\,m/px from targeted stereo pairs.
+The USGS Jezero mosaics that we already use (1\,m DTM, 25\,cm orthoimage) were made for Mars~2020
+terrain-relative navigation~\cite{usgs2020jezero}. Beyond Jezero, the PDS archive holds several
+hundred HiRISE DTMs with their orthoimages \todo{confirm exact count via the USGS STAC catalogue}.
+MCTED~\cite{osadnik2025mcted} is a machine-learning-ready dataset of about 80.9k samples built
+from CTX imagery. Its authors report that a small U-Net trained on it beats zero-shot
+Depth Anything~V2, which argues against relying on foundation models without fine-tuning on Mars.
+The Ames Stereo Pipeline~\cite{beyer2018asp} is the open-source reference for producing DTMs and
+map-projected stereo from raw HiRISE pairs.
+
+\paragraph{Methods.} MADNet~2.0~\cite{tao2021madnet2} retrieves pixel-scale DTMs from single
+HiRISE images with a U-Net-based GAN, guided by lower-resolution reference DTMs, and was
+demonstrated at the Oxia Planum landing site. It is the Mars counterpart of our Path~A.
+
+\paragraph{Implication for us.} Mars needs (i) a training region disjoint from the test region
+(train on PDS DTMs elsewhere, test on Jezero), (ii) a target that is meaningful without ``ground''
+and ``buildings'' (we propose \emph{local relief}, the DTM minus a low-pass trend, together with
+slope), and (iii) stereo pairs with known disparity. For (iii), the cheapest route is synthesis:
+render the orthoimage draped on the DTM from two viewpoints, which gives exact disparity. Real
+ASP-processed HiRISE pairs are kept for testing.
+
+%======================================================================
+\section{Traversability-aware planning on orbital maps}\label{sec:plan}
+%======================================================================
+
+ENav and its ML-accelerated version~\cite{abcouwer2021mlnav} represent onboard rover planning on
+height maps. Endo et al.~\cite{endo2023riskaware} fuse probabilistic traversability predictions
+into a risk-aware planner using CVaR. Lamarre and Kelly~\cite{lamarre2025riskaverse} formulate
+risk-averse traversal of graphs with stochastic, correlated edge costs for global planetary
+mobility. All three assume that a cost map, with or without its uncertainty, is given. None of
+them asks how errors in an orbital \emph{learned} height map propagate to route safety.
+
+\paragraph{Implication for us.} The new element we can offer is the closed loop: predicted
+height and uncertainty feed a CVaR-style planner, and the resulting routes are evaluated against
+the ground-truth DTM (path length, maximum and integrated slope, and the fraction of cells above
+the slope limit).
+
+%======================================================================
+\section{Gap analysis and positioning}\label{sec:position}
+%======================================================================
+
+\begin{table}[h]
+\centering
+\caption[What each line of work delivers]{What each line of work delivers. \protect\yes: yes; \protect\partly: partially; \protect\no: no or not reported.}
+\label{tab:gap}
+\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccccc}
+\toprule
+Work & nDSM/AGL & Mono prior & Stereo & Calib.\ uncert. & Mars & Planning \\
+\midrule
+IM2HEIGHT, HTC-DC, Depth2Elevation & \yes & \partly & \no & \no & \no & \no \\
+SynRS3D / RS3DAda & \yes & \yes & \no & \no & \no & \no \\
+Diachronic, SeasonStereo, Deep S2P & \no\ (DSM) & \yes & \yes & \no & \no & \no \\
+IFMA-Stereo & \no\ (disp.) & \yes & \yes & \no & \no & \no \\
+MADNet 2.0, MCTED & \partly\ (DTM) & \no & \no & \no & \yes & \no \\
+Endo 2023, Lamarre 2025 & \no & \no & \no & \yes\ (cost) & \partly & \yes \\
+\midrule
+\textbf{Proposed} & \yes & \yes & \yes & \yes & \yes & \yes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\Cref{tab:gap} shows the pattern. The 2026 satellite stereo works already fuse monocular priors
+with stereo, so ``mono + stereo'' alone is \emph{not} novel any more and must not be our headline.
+What we found no work doing is the combination of the following:
+\begin{enumerate}[label=C\arabic*.]
+\item \textbf{GT-free height above ground from stereo}, using a single-view nDSM model to
+      calibrate the disparity-to-height mapping and to estimate the terrain
+      (\cref{sec:conv}).
+\item \textbf{Uncertainty-aware learned fusion} of the single-view and stereo heights, with
+      calibrated per-pixel intervals (\cref{sec:unc}).
+\item \textbf{Earth$\to$Mars transfer with Mars fine-tuning}, evaluated quantitatively against
+      HiRISE DTMs on a held-out site (\cref{sec:mars}).
+\item \textbf{Downstream validation through risk-aware route planning}, measuring how height and
+      uncertainty errors affect route safety on the true terrain (\cref{sec:plan}).
+\end{enumerate}
+For a 6-page SIBGRAPI paper, C1+C2 on Earth together with C3+C4 as the application is a coherent
+story. If space is short, C4 becomes a figure and a single table.
+
+%======================================================================
+\section{Is the model data- or capacity-limited?}\label{sec:fit}
+%======================================================================
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{curves.pdf}
+\caption{Training curves of the local (notebook) runs: U-Net, 30 epochs at crop 256; PSMNet,
+40 epochs at learning rate $3\times10^{-4}$. The final PCAD runs (U-Net 40 epochs at crop 512)
+are not in the local repository, and their TensorBoard logs must be copied from PCAD to confirm
+the diagnosis.}
+\label{fig:curves}
+\end{figure}
+
+\paragraph{Evidence.} (1) In the U-Net run, the training L1 (1.78\,m at the last epoch) stays
+\emph{above} the validation MAE (1.70\,m). The training loss is still falling slowly, while the
+validation MAE has been flat since about epoch 12 (best 1.66\,m). (2) PSMNet's training loss is
+still decreasing at epoch 40, and its validation EPE improves slowly (1.69$\to$1.63\,px over the
+last 12 epochs). (3) PSMNet spent its first 10--12 epochs at the constant-prediction baseline
+(val EPE $\approx$ 3.70\,px, equal to the baseline value logged alongside it) before it escaped,
+which points to an optimisation difficulty (warm-up or learning-rate schedule).
+
+\paragraph{Diagnosis.} We see no overfitting: there is no growing train--validation gap. The
+regime is high-bias, i.e.\ \emph{underfitting}. The model is limited by capacity, optimisation and
+input resolution rather than by the number of images. The augmented random-crop training loss is
+not strictly comparable with full-tile validation, but the absence of any gap is still
+informative.
+
+\paragraph{Actions, in order of expected gain per GPU hour.}
+\begin{enumerate}
+\item A stronger backbone: a DAv2/DINOv2 encoder for Path~A and MonSter or FoundationStereo for
+      Path~B (\cref{sec:mono,sec:stereo}).
+\item Longer schedules with warm-up, and larger crops ($\geq$512) so that buildings are seen in
+      context.
+\item \textbf{More data.}
+      \begin{itemize}
+      \item Track~3 multi-date pairs (about 20--40 views per tile, i.e.\ tens of thousands of
+            pairs~\cite{masquil2026diachronic,diaz2026seasonstereo}). These must be re-rectified,
+            and the \emph{tile-level split must be enforced across tracks} so that no test tile
+            leaks into training.
+      \item SatUnreal for stereo pre-training. Its lack of negative disparities is handled by
+            swapping and mirroring the pair.
+      \item SynRS3D for Path~A pre-training.
+      \item WHU-Stereo as a cross-sensor test set.
+      \end{itemize}
+      The DFC2019 release is about 20\% of the full US3D data~\cite{dfc2019dataport};
+      \todo{check whether the full US3D can be obtained}.
+\end{enumerate}
+
+%======================================================================
+\section{Experimental protocol}\label{sec:protocol}
+%======================================================================
+
+\paragraph{Splits.} Keep the current 68/16/16 tile split as the main split. Any additional data
+(Track~3, synthetic) enters only the training side. As a robustness check, the cheap
+post-processing stages (conversion, fusion) are also evaluated with 5-fold cross-validation over
+tiles.
+
+\paragraph{Seeds and statistics.} Following Bouthillier et al.~\cite{bouthillier2021variance},
+who show that data sampling, initialisation and hyper-parameter choice markedly affect benchmark
+outcomes, we will:
+\begin{itemize}
+\item train every main configuration (A, B, fusion) with \textbf{5 seeds} and every ablation with
+      \textbf{3}, varying initialisation, data order and augmentation together;
+\item report mean $\pm$ standard deviation over seeds for MAE, RMSE, $<$1\,m, EPE and D1, overall
+      and by geometry bucket;
+\item use the \textbf{tile} as the statistical unit, because pairs from the same tile are
+      correlated. 95\% confidence intervals of method differences come from a tile-level
+      (cluster) bootstrap with 10{,}000 resamples, and significance from a paired Wilcoxon
+      signed-rank test on per-tile means with Holm correction over the comparisons in each table;
+\item report the effect size next to the seed spread, so that a gain smaller than the seed
+      standard deviation is never presented as an improvement.
+\end{itemize}
+
+\paragraph{Metrics.}
+\begin{itemize}
+\item Height: MAE, RMSE, the fraction of pixels with error $<$1\,m, and the median.
+\item Disparity: EPE and D1.
+\item Uncertainty: AUSE and the empirical coverage of the 90\% intervals.
+\item Mars: RMSE of local relief, slope error in degrees, and the accuracy of traversability
+      classes.
+\item Planning: path cost, maximum and mean slope, and the fraction of cells above the slope limit,
+      all measured on the GT DTM.
+\end{itemize}
+
+\paragraph{Baselines that must appear.} Constant; SGM; PSMNet; RAFT-Stereo; MonSter or
+FoundationStereo (fine-tuned); Depth Anything~V2 with an affine fit (zero-shot); our U-Net; and
+the DAv2-based Path~A. On Mars we add ASP stereo and an MCTED-style U-Net. MADNet~2.0 is
+included if its code or weights are available; otherwise we quote its published numbers.
+
+%======================================================================
+\section{Mars fine-tuning plan}\label{sec:marsplan}
+%======================================================================
+\begin{enumerate}
+\item \textbf{Data.} Collect the PDS HiRISE DTMs with their orthoimages, excluding a buffer around
+      Jezero. Tile them at 1\,m/px into $512^2$ crops. MCTED (CTX) serves as optional coarse
+      pre-training.
+\item \textbf{Targets.} Local relief $r=\text{DTM}-G_\sigma*\text{DTM}$ (we will tune $\sigma$,
+      starting at 50\,m) and slope. On Mars, $r$ plays the role of the nDSM.
+\item \textbf{Path A on Mars.} Fine-tune the Earth model (A$_\oplus$) into A$_\text{M}$, and
+      compare it with zero-shot A$_\oplus$ and with DAv2 plus an affine fit.
+\item \textbf{Path B on Mars.} Synthesise pairs by rendering the orthoimage over the DTM from two
+      viewpoints with a HiRISE-like convergence angle, which gives exact disparity. Fine-tune
+      B$_\oplus$ into B$_\text{M}$. Test on real HiRISE pairs map-projected with ASP.
+\item \textbf{Test.} Use the Jezero landing and delta scenes we already have, plus one more
+      held-out site, and report every metric with seeds.
+\item \textbf{Planning.} Plan on predicted relief and slope with and without the uncertainty
+      penalty, and evaluate the routes on the HiRISE DTM.
+\end{enumerate}
+
+%======================================================================
+\section{Implementation plan (notebook first, then PCAD)}\label{sec:plan-impl}
+%======================================================================
+
+\begin{table}[h]
+\centering
+\caption{Work plan towards a SIBGRAPI 2027 submission (the deadline is expected in June; it was
+June 23 in 2025). Each step is first smoke-tested on the notebook with a few pairs and only then
+run on PCAD with all seeds.}
+\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+When & Work \\
+\midrule
+Dec--Jan & Phase 0: copy the PCAD logs; build a statistics harness (seeds, tile bootstrap, Wilcoxon/Holm); re-run the current models with 5 seeds. Phase 1: integrate DAv2 (Path~A) and MonSter/FoundationStereo (Path~B). \\
+Feb & Monocular-anchored GT-free calibration (C1) and terrain estimation; ingest Track~3 pairs with a leak-free split; SatUnreal pre-training. \\
+Mar & Uncertainty heads and ensembles; learned fusion (C2); AUSE and coverage. \\
+Apr & Mars pipeline (PDS download, relief targets, synthetic stereo); A$_\text{M}$ and B$_\text{M}$ fine-tuning (C3). Decide whether to target the C\&G journal track, whose deadline is in April. \\
+May & Risk-aware planning evaluation (C4); ablations; final seeds. \\
+Jun & Writing, figures, anonymised supplementary material and code. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Main risks.}
+\begin{itemize}
+\item Foundation-model fine-tuning at $1024^2$ may not fit in 24\,GB. Mitigation: crops of
+      518\,px, mixed precision and gradient checkpointing.
+\item Re-rectifying Track~3 may take longer than planned. Mitigation: start C1 with approach (b),
+      which needs no RPCs.
+\item Synthetic Mars stereo may not transfer to real HiRISE pairs. Mitigation: keep Path~A as the
+      main Mars result and report stereo transfer honestly.
+\end{itemize}
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}
