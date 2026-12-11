@@ -12,6 +12,7 @@ Older CSVs with only <method>_rmse columns fall back to the mean of per-pair RMS
 """
 import argparse
 import csv
+import glob
 import re
 from pathlib import Path
 
@@ -24,11 +25,23 @@ def tile_of(pair):
     return f"{m.group(1)}_{m.group(2)}" if m else pair.split("_")[0]
 
 
-def load_run(path):
-    p = Path(path)
-    p = p / "por_par.csv" if p.is_dir() else p
-    with open(p, newline="") as f:
-        return {r["par"]: r for r in csv.DictReader(f)}
+def load_run(spec):
+    """One run = one CSV/dir, or several joined by commas or matched by a glob (e.g. CV folds of one seed)."""
+    parts = []
+    for item in spec.split(","):
+        parts += sorted(glob.glob(item)) if any(c in item for c in "*?[") else [item]
+    if not parts:
+        raise SystemExit(f"nothing matches {spec}")
+    rows = {}
+    for item in parts:
+        p = Path(item)
+        p = p / "por_par.csv" if p.is_dir() else p
+        with open(p, newline="") as f:
+            for r in csv.DictReader(f):
+                if r["par"] in rows:
+                    raise SystemExit(f"pair {r['par']} appears twice in {spec}")
+                rows[r["par"]] = r
+    return rows
 
 
 def detect(rows):
@@ -131,7 +144,7 @@ def holm(p):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--runs", nargs="+", required=True, help="eval directories (or CSVs), one per seed")
+    ap.add_argument("--runs", nargs="+", required=True, help="one per seed: eval dir/CSV, or comma list / quoted glob of fold dirs")
     ap.add_argument("--methods", nargs="*", default=None)
     ap.add_argument("--ref", default=None, help="method compared against all others (default: last)")
     ap.add_argument("--boot", type=int, default=10000)
