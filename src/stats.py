@@ -12,13 +12,16 @@ Older CSVs with only <method>_rmse columns fall back to the mean of per-pair RMS
 """
 import argparse
 import csv
+import re
 from pathlib import Path
 
 import numpy as np
 
 
 def tile_of(pair):
-    return "_".join(pair.split("_")[:2])
+    """Same rule as src/data/inspect_track2.py: JAX_156_013_008_ -> JAX_156, OMA276_004_003_ -> OMA_276."""
+    m = re.match(r"([A-Z]+)_?(\d+)_", pair)
+    return f"{m.group(1)}_{m.group(2)}" if m else pair.split("_")[0]
 
 
 def load_run(path):
