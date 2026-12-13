@@ -51,6 +51,41 @@ def fit_line(x, y):
     return a, y.mean() - a * x.mean()
 
 
+def fit_auto(d, h, plane=False, max_n=200_000, iters=10, seed=0):
+    """Ground-truth-free conversion of predicted disparity to height, anchored on Path A.
+
+    Robust (Huber IRLS) inverse fit d ~ alpha*h_A + beta (+ terrain plane in d, since stereo sees
+    terrain + objects), inverted to h = (d - terrain) / alpha. Regressing d on h_A instead of h on d
+    avoids the slope attenuation caused by disparity noise on the (majority) ground pixels.
+    Returns (height map, slope 1/alpha in m/px) or None when A shows no relief to anchor on.
+    """
+    H, W = d.shape
+    idx = np.flatnonzero(np.isfinite(d) & np.isfinite(h))
+    if idx.size < 1000:
+        return None
+    if idx.size > max_n:
+        idx = np.random.default_rng(seed).choice(idx, max_n, replace=False)
+    dd = d.ravel()[idx].astype(np.float64); hh = h.ravel()[idx].astype(np.float64)
+    if hh.std() < 0.5:
+        return None
+    cols = [hh, np.ones_like(hh)]
+    if plane:
+        yy, xx = np.divmod(idx, W); cols += [xx / W - 0.5, yy / H - 0.5]
+    X = np.stack(cols, 1); w = np.ones_like(dd)
+    for _ in range(iters):
+        sw = np.sqrt(w)
+        beta = np.linalg.lstsq(X * sw[:, None], dd * sw, rcond=None)[0]
+        r = dd - X @ beta
+        s = 1.4826 * np.median(np.abs(r)) + 1e-3
+        w = np.minimum(1.0, 1.345 * s / np.maximum(np.abs(r), 1e-9))
+    if abs(beta[0]) < 1e-3:
+        return None
+    base = beta[1]
+    if plane:
+        yy, xx = np.mgrid[0:H, 0:W]; base = base + beta[2] * (xx / W - 0.5) + beta[3] * (yy / H - 0.5)
+    return ((d - base) / beta[0]).astype(np.float32), float(1 / beta[0])
+
+
 GEOMETRIAS = [(0, 1, "< 1 m/px (boa)"), (1, 2, "1-2 m/px"), (2, 1e9, "> 2 m/px (ruim)")]
 
 
@@ -148,7 +183,9 @@ def main():
         _, _, _, _, a_, m_ = tr[j]
         tot += a_[m_].sum().item(); cnt += m_.sum().item()
     mean_agl = tot / max(cnt, 1)
-    metodos = ["media", "A", "A_ajuste", "B", "AB_media", "AB_relevo", "AB_relevo_geo"]
+    metodos = ["media", "A", "A_ajuste", "B", "AB_media", "AB_relevo", "AB_relevo_geo",
+               "B_auto", "AB_relevo_auto", "B_autop", "AB_relevo_autop"]
+    auto_fallback = {"auto": 0, "autop": 0}
     if args.solo:
         from src.terrain import superficie_solo
         metodos += ["B_solo", "AB_relevo_solo", "AB_relevo_geo_solo"]
@@ -188,7 +225,17 @@ def main():
             geo = next(nome for lo, hi, nome in GEOMETRIAS if lo <= m_px < hi)
             comb = combine(h_a, h_b, m_px)
             preds = {"media": np.full_like(gt, mean_agl), "A": h_a[m], "A_ajuste": h_a2[m], "B": h_b[m]}
+            extra = {}
             preds.update({k: v[m] for k, v in comb.items()})
+            # no ground truth: line / line + terrain plane anchored on Path A's heights
+            for tag, plane in (("auto", False), ("autop", True)):
+                fa_ = fit_auto(d_b.astype(np.float64), h_a.astype(np.float64), plane)
+                h_bx, a_x = (h_a, float("nan")) if fa_ is None else fa_
+                auto_fallback[tag] += fa_ is None
+                comb_x = combine(h_a, h_bx, abs(a_x) if fa_ is not None else 0.0)
+                preds[f"B_{tag}"] = h_bx[m]
+                preds[f"AB_relevo_{tag}"] = comb_x["AB_relevo"][m]
+                extra[f"a_{tag}"] = a_x
             if args.solo:
                 # chão segundo A; superfície do terreno na disparidade PREVISTA (nenhuma verdade aqui)
                 chao = h_a < 1.0
@@ -204,7 +251,7 @@ def main():
                 comb_s = combine(h_a, h_bs, m_px)
                 preds.update({"B_solo": h_bs[m], "AB_relevo_solo": comb_s["AB_relevo"][m],
                               "AB_relevo_geo_solo": comb_s["AB_relevo_geo"][m]})
-            row = {"par": pairs[i], "geometria": geo}
+            row = {"par": pairs[i], "geometria": geo, "a_true": float(cal[0]), **extra}
             for k, pred in preds.items():
                 err = pred - gt
                 acc[k].add(err); acc_geo[geo][k].add(err)
@@ -230,6 +277,7 @@ def main():
         res["solo"] = {"pares_corrigidos": solo_usado, "pares_com_reta_original": solo_recuo,
                        "cobertura_minima": args.solo_cobertura}
     res["pixels_avaliados"] = int(acc["A"].n)
+    res["auto_fallback_pairs"] = auto_fallback
     (out / "metrics.json").write_text(json.dumps(res, indent=1))
     with open(out / "por_par.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
@@ -237,7 +285,9 @@ def main():
     print("\nResultado no split", args.split, f"({len(rows)} pares, mesmos pixels para todos):")
     names = {"media": "Baseline (altura média)", "A": "A: 1 imagem (U-Net)", "A_ajuste": "A + ajuste por par",
              "B": b_name, "AB_media": "A+B: média",
-             "AB_relevo": "A+B: por relevo", "AB_relevo_geo": "A+B: relevo + geometria"}
+             "AB_relevo": "A+B: por relevo", "AB_relevo_geo": "A+B: relevo + geometria",
+             "B_auto": "B, no-GT line", "AB_relevo_auto": "A+B relief, no-GT line",
+             "B_autop": "B, no-GT line+plane", "AB_relevo_autop": "A+B relief, no-GT l+p"}
     if args.solo:
         names.update({"B_solo": "B rel. ao chão de A*", "AB_relevo_solo": "A+B: relevo, chão de A*",
                       "AB_relevo_geo_solo": "A+B: rel.+geo, chão de A*"})

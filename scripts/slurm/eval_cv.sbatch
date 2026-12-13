@@ -17,12 +17,12 @@ for s in $SEEDS; do
   for k in $(seq 0 $((K - 1))); do
     A=runs/unet_f${k}_s$s/best.pt; B=runs/raft_f${k}_s$s/best.pt; O=outputs/cv/f${k}_s$s
     if [ ! -f "$A" ] || [ ! -f "$B" ]; then echo "fold $k seed $s: not trained yet, skipped"; ok=0; continue; fi
-    if [ ! -f "$O/por_par.csv" ] || ! head -1 "$O/por_par.csv" | grep -q "_sae"; then
+    if [ ! -f "$O/por_par.csv" ] || ! head -1 "$O/por_par.csv" | grep -q "B_autop_sae"; then
       python -m src.evaluate --height "$A" --stereo "$B" --data "$DATA" --splits outputs/folds/fold$k.json \
         --split test --out "$O" --save-preds 0
     fi
   done
   [ $ok = 1 ] && RUNS+=("outputs/cv/f*_s$s") || echo "seed $s incomplete: left out of the statistics"
 done
-[ ${#RUNS[@]} -gt 0 ] && python -m src.stats --runs "${RUNS[@]}" --methods A B AB_relevo AB_relevo_geo \
-  --ref AB_relevo_geo | tee outputs/stats_cv.txt
+[ ${#RUNS[@]} -gt 0 ] && python -m src.stats --runs "${RUNS[@]}" --methods A B B_auto B_autop AB_relevo AB_relevo_auto AB_relevo_autop \
+  --ref AB_relevo_autop | tee outputs/stats_cv.txt
