@@ -177,12 +177,22 @@ def main():
     pairs = load_split(args.splits, args.split)
     ds = Track2Stereo(args.data, pairs, crop=None, train=False, augment=False)
     # baseline: altura média do conjunto de TREINO (não do conjunto avaliado)
-    tr = Track2Stereo(args.data, load_split(args.splits, "train")[:30], crop=None, train=False, augment=False)
+    tr_pairs = load_split(args.splits, "train")
+    tr_pairs = tr_pairs[:: max(1, len(tr_pairs) // 60)][:60]     # spread over all training tiles
+    tr = Track2Stereo(args.data, tr_pairs, crop=None, train=False, augment=False)
     tot = cnt = 0.0
+    slopes_tr = []
     for j in range(len(tr)):
-        _, _, _, _, a_, m_ = tr[j]
+        _, _, d_, dm_, a_, m_ = tr[j]
         tot += a_[m_].sum().item(); cnt += m_.sum().item()
+        mm_ = (dm_[0] & m_[0]).numpy()
+        ft_ = fit_line(d_[0].numpy()[mm_], a_[0].numpy()[mm_])
+        if ft_ is not None:
+            slopes_tr.append(abs(ft_[0]))
     mean_agl = tot / max(cnt, 1)
+    # plausible disparity-to-height scale, from TRAINING pairs only; larger no-GT estimates are rejected
+    a_max = 1.25 * max(slopes_tr) if slopes_tr else 5.0
+    print(f"no-GT calibration: |a| <= {a_max:.2f} m/px (from {len(slopes_tr)} training pairs)")
     metodos = ["media", "A", "A_ajuste", "B", "AB_media", "AB_relevo", "AB_relevo_geo",
                "B_auto", "AB_relevo_auto", "B_autop", "AB_relevo_autop"]
     auto_fallback = {"auto": 0, "autop": 0}
@@ -230,6 +240,8 @@ def main():
             # no ground truth: line / line + terrain plane anchored on Path A's heights
             for tag, plane in (("auto", False), ("autop", True)):
                 fa_ = fit_auto(d_b.astype(np.float64), h_a.astype(np.float64), plane)
+                if fa_ is not None and abs(fa_[1]) > a_max:
+                    fa_ = None
                 h_bx, a_x = (h_a, float("nan")) if fa_ is None else fa_
                 auto_fallback[tag] += fa_ is None
                 comb_x = combine(h_a, h_bx, abs(a_x) if fa_ is not None else 0.0)
@@ -278,6 +290,7 @@ def main():
                        "cobertura_minima": args.solo_cobertura}
     res["pixels_avaliados"] = int(acc["A"].n)
     res["auto_fallback_pairs"] = auto_fallback
+    res["auto_a_max"] = a_max
     (out / "metrics.json").write_text(json.dumps(res, indent=1))
     with open(out / "por_par.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
