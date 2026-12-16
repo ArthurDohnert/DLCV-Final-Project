@@ -51,7 +51,7 @@ def fit_line(x, y):
     return a, y.mean() - a * x.mean()
 
 
-def fit_auto(d, h, plane=False, max_n=200_000, iters=10, seed=0):
+def fit_auto(d, h, plane=False, max_n=200_000, iters=10, seed=0, a_max=None):
     """Ground-truth-free conversion of predicted disparity to height, anchored on Path A.
 
     Robust (Huber IRLS) inverse fit d ~ alpha*h_A + beta (+ terrain plane in d, since stereo sees
@@ -78,7 +78,9 @@ def fit_auto(d, h, plane=False, max_n=200_000, iters=10, seed=0):
         r = dd - X @ beta
         s = 1.4826 * np.median(np.abs(r)) + 1e-3
         w = np.minimum(1.0, 1.345 * s / np.maximum(np.abs(r), 1e-9))
-    if abs(beta[0]) < 1e-3:
+    if a_max is not None and abs(beta[0]) < 1.0 / a_max:      # implausibly large scale: saturate at a_max
+        beta[0] = np.sign(beta[0] if beta[0] != 0 else 1.0) / a_max
+    elif abs(beta[0]) < 1e-3:
         return None
     base = beta[1]
     if plane:
@@ -119,8 +121,9 @@ class Acc:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--height", required=True, help="checkpoint do Caminho A (best.pt)")
-    ap.add_argument("--stereo", required=True,
+    ap.add_argument("--height", nargs="+", required=True,
+                    help="checkpoint(s) do Caminho A (best.pt); several = ensemble (mean of predictions)")
+    ap.add_argument("--stereo", nargs="+", required=True,
                     help="Caminho B: best.pt da PSMNet ou da RAFT-Stereo, pesos .pth da RAFT-Stereo sem ajuste, "
                          "ou 'sgm' (baseline clássico, sem aprendizado)")
     ap.add_argument("--raft-dir", default=None, help="repositório oficial da RAFT-Stereo (padrão: third_party/RAFT-Stereo)")
@@ -142,34 +145,42 @@ def main():
     amp = device.type == "cuda"
     out = Path(args.out); (out / "preds").mkdir(parents=True, exist_ok=True)
 
-    ck_a = torch.load(args.height, map_location=device, weights_only=False)
-    model_a = smp.Unet(ck_a["args"]["encoder"], encoder_weights=None, in_channels=3, classes=1).to(device)
-    model_a.load_state_dict(ck_a["model"]); model_a.eval()
-    is_sgm = args.stereo.lower() == "sgm"
-    ck_b = {} if is_sgm else torch.load(args.stereo, map_location=device, weights_only=False)
+    models_a = []
+    for path in args.height:
+        ck_a = torch.load(path, map_location=device, weights_only=False)
+        model_a = smp.Unet(ck_a["args"]["encoder"], encoder_weights=None, in_channels=3, classes=1).to(device)
+        model_a.load_state_dict(ck_a["model"]); model_a.eval(); models_a.append(model_a)
+    is_sgm = len(args.stereo) == 1 and args.stereo[0].lower() == "sgm"
+    ck_bs = [] if is_sgm else [torch.load(p_, map_location=device, weights_only=False) for p_ in args.stereo]
+    ck_b = {} if is_sgm else ck_bs[0]
     is_raft = not is_sgm and ("model" not in ck_b or ck_b.get("args", {}).get("model") == "raft")
     if is_sgm:
         from src.models.sgm import sgm_disparity
-        model_b = None
+        model_b = None; models_b = []
         min_d, max_d = -64, 128                     # mesmos pixels avaliados nas redes
         b_name, epoca_b = "B: 2 imagens (SGM clássico)", "sem treino"
     elif is_raft:
         from src.models.raft import RaftDisparity
         iters = ck_b.get("args", {}).get("valid_iters", 32)   # mesmas iterações usadas na validação do treino
-        model_b = RaftDisparity(args.raft_dir, mixed_precision=amp, valid_iters=iters).to(device)
-        if "model" in ck_b:
-            model_b.load_state_dict(ck_b["model"])
-        else:
-            model_b.load_pretrained(args.stereo)   # pesos oficiais, sem ajuste ao US3D
+        models_b = []
+        for p_, ck_ in zip(args.stereo, ck_bs):
+            model_b = RaftDisparity(args.raft_dir, mixed_precision=amp, valid_iters=iters).to(device)
+            if "model" in ck_:
+                model_b.load_state_dict(ck_["model"])
+            else:
+                model_b.load_pretrained(p_)   # pesos oficiais, sem ajuste ao US3D
+            models_b.append(model_b)
         min_d, max_d = -64, 128                     # mesmos pixels avaliados na PSMNet
         b_name, epoca_b = "B: 2 imagens (RAFT-Stereo)", ck_b.get("epoch", "sem ajuste")
     else:
         min_d, max_d = ck_b["args"]["min_disp"], ck_b["args"]["max_disp"]
-        model_b = PSMNetBasic(max_d, min_d).to(device)
-        model_b.load_state_dict(ck_b["model"])
+        models_b = []
+        for ck_ in ck_bs:
+            model_b = PSMNetBasic(max_d, min_d).to(device)
+            model_b.load_state_dict(ck_["model"]); models_b.append(model_b)
         b_name, epoca_b = "B: 2 imagens (PSMNet)", ck_b["epoch"]
-    if model_b is not None:
-        model_b.eval()
+    for mb_ in models_b:
+        mb_.eval()
     print(f"A: {args.height} (época {ck_a['epoch']}) | B: {args.stereo} (época {epoca_b})")
     mean_t = torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1)
     std_t = torch.tensor(IMAGENET_STD).view(1, 3, 1, 1)
@@ -213,7 +224,7 @@ def main():
             if m.sum() < 100:
                 continue
             with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
-                h_a = model_a(left[None].to(device)).float()[0, 0].cpu().numpy()
+                h_a = np.mean([ma_(left[None].to(device)).float()[0, 0].cpu().numpy() for ma_ in models_a], 0)
             if is_sgm:  # imagens de volta para uint8; roda na CPU
                 to_u8 = lambda x: ((x[None] * std_t + mean_t)[0] * 255).clamp(0, 255).round().byte().permute(1, 2, 0).numpy()
                 d_b, cov = sgm_disparity(to_u8(left), to_u8(right), min_d, max_d)
@@ -221,9 +232,10 @@ def main():
             elif is_raft:  # a RAFT-Stereo recebe as imagens em 0-255 e processa a imagem inteira de uma vez
                 raw_l = ((left[None] * std_t + mean_t) * 255).to(device)
                 raw_r = ((right[None] * std_t + mean_t) * 255).to(device)
-                d_b = model_b(raw_l, raw_r).float()[0, 0].cpu().numpy()
+                d_b = np.mean([mb_(raw_l, raw_r).float()[0, 0].cpu().numpy() for mb_ in models_b], 0)
             else:
-                d_b = predict_disp(model_b, left[None].to(device), right[None].to(device), amp).numpy()
+                d_b = np.mean([predict_disp(mb_, left[None].to(device), right[None].to(device), amp).numpy()
+                               for mb_ in models_b], 0)
             cal = fit_line(disp[m], agl[m])          # geometria do par (verdade disp -> altura)
             fa = fit_line(h_a[m], agl[m])            # benefício extra dado a A
             if cal is None or fa is None:
@@ -239,9 +251,7 @@ def main():
             preds.update({k: v[m] for k, v in comb.items()})
             # no ground truth: line / line + terrain plane anchored on Path A's heights
             for tag, plane in (("auto", False), ("autop", True)):
-                fa_ = fit_auto(d_b.astype(np.float64), h_a.astype(np.float64), plane)
-                if fa_ is not None and abs(fa_[1]) > a_max:
-                    fa_ = None
+                fa_ = fit_auto(d_b.astype(np.float64), h_a.astype(np.float64), plane, a_max=a_max)
                 h_bx, a_x = (h_a, float("nan")) if fa_ is None else fa_
                 auto_fallback[tag] += fa_ is None
                 comb_x = combine(h_a, h_bx, abs(a_x) if fa_ is not None else 0.0)
@@ -291,6 +301,7 @@ def main():
     res["pixels_avaliados"] = int(acc["A"].n)
     res["auto_fallback_pairs"] = auto_fallback
     res["auto_a_max"] = a_max
+    res["eval_version"] = 3          # 3: no-GT scale saturated at a_max; ensembles allowed
     (out / "metrics.json").write_text(json.dumps(res, indent=1))
     with open(out / "por_par.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)

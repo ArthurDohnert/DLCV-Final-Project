@@ -17,7 +17,7 @@ for s in $SEEDS; do
   for k in $(seq 0 $((K - 1))); do
     A=runs/unet_f${k}_s$s/best.pt; B=runs/raft_f${k}_s$s/best.pt; O=outputs/cv/f${k}_s$s
     if [ ! -f "$A" ] || [ ! -f "$B" ]; then echo "fold $k seed $s: not trained yet, skipped"; ok=0; continue; fi
-    if [ ! -f "$O/por_par.csv" ] || ! head -1 "$O/por_par.csv" | grep -q "B_autop_sae" || ! grep -q auto_a_max "$O/metrics.json"; then
+    if [ ! -f "$O/por_par.csv" ] || ! head -1 "$O/por_par.csv" | grep -q "B_autop_sae" || ! grep -q '"eval_version": 3' "$O/metrics.json"; then
       python -m src.evaluate --height "$A" --stereo "$B" --data "$DATA" --splits outputs/folds/fold$k.json \
         --split test --out "$O" --save-preds 0
     fi
