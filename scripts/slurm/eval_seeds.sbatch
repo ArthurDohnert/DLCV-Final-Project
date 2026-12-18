@@ -10,6 +10,7 @@
 # Usage:  sbatch scripts/slurm/eval_seeds.sbatch            (default seeds 0-4)
 #         sbatch scripts/slurm/eval_seeds.sbatch "0 1 2"
 source "$HOME/miniforge3/etc/profile.d/conda.sh"; conda activate sat3d
+export HF_HUB_OFFLINE=1   # Depth Anything weights come from the HF cache filled on the front-end
 DATA="$HOME/data/dfc2019/track2"
 SEEDS="${1:-0 1 2 3 4}"; OUTS=()
 for s in $SEEDS; do

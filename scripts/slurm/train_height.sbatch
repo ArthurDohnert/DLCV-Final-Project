@@ -11,6 +11,7 @@
 #   sbatch scripts/slurm/train_height.sbatch --name unet_effb4 --encoder efficientnet-b4
 # Rodar de novo com o mesmo --name continua do último checkpoint.
 source "$HOME/miniforge3/etc/profile.d/conda.sh"; conda activate sat3d
+export HF_HUB_OFFLINE=1   # Depth Anything weights come from the HF cache filled on the front-end
 DATA="$HOME/data/dfc2019/track2"
 # copia só o necessário para o disco local do nó (mais rápido que ler do HOME pela rede)
 if [ -n "$SCRATCH" ] && mkdir -p "$SCRATCH/track2" 2>/dev/null; then

@@ -101,7 +101,7 @@ def main():
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    import segmentation_models_pytorch as smp
+    from src.models.height import build_height_model
     from src.models.raft import RaftDisparity
     from src.models.sgm import sgm_disparity
 
@@ -110,7 +110,7 @@ def main():
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
 
     ck_a = torch.load(args.height, map_location=device, weights_only=False)
-    model_a = smp.Unet(ck_a["args"]["encoder"], encoder_weights=None, in_channels=3, classes=1).to(device)
+    model_a = build_height_model(ck_a["args"], pretrained=False).to(device)
     model_a.load_state_dict(ck_a["model"]); model_a.eval()
     ck_b = torch.load(args.stereo, map_location=device, weights_only=False)
     iters = ck_b.get("args", {}).get("valid_iters", 32)

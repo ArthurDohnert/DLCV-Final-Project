@@ -9,6 +9,7 @@
 # evaluated on the fold's test tiles; then statistics over all tiles (one "run": the ensemble).
 # Usage:  sbatch scripts/slurm/eval_cv_ens.sbatch            (seeds 0 1 2, K=5)
 source "$HOME/miniforge3/etc/profile.d/conda.sh"; conda activate sat3d
+export HF_HUB_OFFLINE=1   # Depth Anything weights come from the HF cache filled on the front-end
 DATA="$HOME/data/dfc2019/track2"
 SEEDS="${1:-0 1 2}"; K="${2:-5}"
 for k in $(seq 0 $((K - 1))); do

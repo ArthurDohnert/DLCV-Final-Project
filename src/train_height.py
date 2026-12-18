@@ -90,6 +90,8 @@ def main():
     ap.add_argument("--data", default="data/dfc2019/track2")
     ap.add_argument("--splits", default="outputs/inspect/splits.json")
     ap.add_argument("--name", default="unet_r34")
+    ap.add_argument("--arch", default="unet", choices=["unet", "dav2_s", "dav2_b", "dav2_l"],
+                    help="unet (ImageNet encoder) or Depth Anything V2 Small/Base/Large fine-tuned to AGL")
     ap.add_argument("--encoder", default="resnet34")
     ap.add_argument("--no-pretrained", action="store_true", help="ablação: encoder sem pesos ImageNet")
     ap.add_argument("--epochs", type=int, default=60)
@@ -134,10 +136,11 @@ def main():
     baseline = s / max(c, 1)
     print(f"Dispositivo: {device} | treino {len(train_ds)} pares, val {len(val_ds)} | baseline (média) {baseline:.2f} m")
 
-    import segmentation_models_pytorch as smp  # aqui, e não no topo: ver comentário no topo do main
-    model = smp.Unet(args.encoder, encoder_weights=None if args.no_pretrained else "imagenet",
-                     in_channels=3, classes=1).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    from src.models.height import build_height_model  # aqui, e não no topo: ver comentário no topo do main
+    model = build_height_model(vars(args)).to(device)
+    params = model.param_groups(args.lr) if hasattr(model, "param_groups") else model.parameters()
+    opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=1e-4)
+    clip = args.arch != "unet"           # ViT fine-tuning: clip gradient norm (U-Net runs unchanged)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
     scaler = torch.amp.GradScaler("cuda", enabled=amp)
     start_epoch, best = 0, float("inf")
@@ -163,7 +166,10 @@ def main():
                 pred = model(img)
             loss = masked_l1(pred.float(), agl, mask)
             opt.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward(); scaler.step(opt); scaler.update()
+            scaler.scale(loss).backward()
+            if clip:
+                scaler.unscale_(opt); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            scaler.step(opt); scaler.update()
             run_loss += loss.item(); steps += 1
             if STOP:
                 break

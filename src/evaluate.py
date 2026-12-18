@@ -138,7 +138,7 @@ def main():
     ap.add_argument("--save-preds", type=int, default=5, help="quantos pares salvar em .npz e nas figuras")
     args = ap.parse_args()
 
-    import segmentation_models_pytorch as smp
+    from src.models.height import build_height_model
     from src.models.psmnet import PSMNetBasic
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -148,7 +148,7 @@ def main():
     models_a = []
     for path in args.height:
         ck_a = torch.load(path, map_location=device, weights_only=False)
-        model_a = smp.Unet(ck_a["args"]["encoder"], encoder_weights=None, in_channels=3, classes=1).to(device)
+        model_a = build_height_model(ck_a["args"], pretrained=False).to(device)
         model_a.load_state_dict(ck_a["model"]); model_a.eval(); models_a.append(model_a)
     is_sgm = len(args.stereo) == 1 and args.stereo[0].lower() == "sgm"
     ck_bs = [] if is_sgm else [torch.load(p_, map_location=device, weights_only=False) for p_ in args.stereo]
